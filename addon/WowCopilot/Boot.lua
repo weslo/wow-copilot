@@ -33,6 +33,7 @@ local function moduleList(api)
             out[out.n] = {
                 name = B.text(m.name, 80), enabled = m.enabled and true or false,
                 state = m.state ~= nil and B.text(m.state, 40) or nil,
+                file = m.file ~= nil and B.text(m.file, 200) or nil,
                 error = m.error ~= nil and B.text(m.error, 600) or nil,
             }
         end

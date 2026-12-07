@@ -66,9 +66,17 @@ function hooksecurefunc(target, name, fn)
 end
 SlashCmdList = {}
 
-local cvars = { maxFPSBk = "30", useMaxFPSBk = "1", scriptErrors = "0" }
+local cvars = { maxFPSBk = "30", useMaxFPSBk = "1", scriptErrors = "0", screenshotFormat = "jpeg" }
 function GetCVar(name) return cvars[name] end
-C_CVar = { GetCVar = GetCVar }
+function SetCVar(name, value)
+    cvars[name] = value ~= nil and tostring(value) or nil
+    return true
+end
+function GetCVarDefault(name) return name == "screenshotFormat" and "jpeg" or nil end
+C_CVar = { GetCVar = GetCVar, SetCVar = SetCVar, GetCVarDefault = GetCVarDefault }
+
+-- A small screen keeps the test's screenshots small.
+function GetPhysicalScreenSize() return 640, 360 end
 
 C_Log = {
     LogMessage = function(text) py.log("N", text) end,
@@ -99,33 +107,72 @@ end
 local methods = {}
 local frameMeta = { __index = function(_, key) return methods[key] or function() end end }
 
-local function newFrame(kind, name)
-    local frame = setmetatable({ kind = kind, name = name, shown = true, events = {}, scripts = {} }, frameMeta)
+local function newFrame(kind, name, parent, isRegion)
+    local frame = setmetatable({
+        kind = kind, name = name, parent = parent, shown = true, events = {}, scripts = {},
+        children = {}, regions = {}, points = {},
+    }, frameMeta)
     mock.frames[#mock.frames + 1] = frame
     if type(name) == "string" then _G[name] = frame end
+    if parent then
+        local list = isRegion and parent.regions or parent.children
+        list[#list + 1] = frame
+    end
     return frame
 end
 
 function methods:Show() self.shown = true end
 function methods:Hide() self.shown = false end
 function methods:IsShown() return self.shown end
+function methods:IsVisible()
+    -- rawget, because a frame answers any unknown name with a do-nothing function.
+    local frame = self
+    while frame do
+        if not rawget(frame, "shown") then return false end
+        frame = rawget(frame, "parent")
+    end
+    return true
+end
+function methods:GetObjectType() return self.kind end
+function methods:GetName() return rawget(self, "name") end
+function methods:GetParent() return rawget(self, "parent") end
+function methods:GetChildren() return unpack(self.children) end
+function methods:GetRegions() return unpack(self.regions) end
+function methods:SetSize(w, h) self.width, self.height = w, h end
+function methods:GetSize() return rawget(self, "width") or 0, rawget(self, "height") or 0 end
+function methods:GetWidth() return rawget(self, "width") or 0 end
+function methods:GetHeight() return rawget(self, "height") or 0 end
+function methods:SetPoint(point, relativeTo, relativePoint, x, y)
+    self.points[#self.points + 1] = { point, relativeTo, relativePoint, x, y }
+end
+function methods:ClearAllPoints() self.points = {} end
+function methods:GetNumPoints() return #self.points end
+function methods:GetPoint(i)
+    local p = self.points[i or 1]
+    if p then return p[1], p[2], p[3], p[4], p[5] end
+end
+-- Every frame sits at the same place: left 100, bottom 200, on a screen 768 units high.
+function methods:GetRect() return 100, 200, rawget(self, "width") or 256, rawget(self, "height") or 128 end
+function methods:GetScaledRect() return 100, 200, 256, 128 end
+function methods:GetEffectiveScale() return 1 end
+function methods:GetAlpha() return 1 end
+function methods:IsForbidden() return false end
+function methods:IsProtected() return false end
 function methods:RegisterEvent(event) self.events[event] = true return true end
 function methods:UnregisterEvent(event) self.events[event] = nil end
 function methods:UnregisterAllEvents() self.events = {} end
 function methods:SetScript(name, fn) self.scripts[name] = fn end
 function methods:GetScript(name) return self.scripts[name] end
 function methods:SetText(text) self.text = text end
-function methods:GetText() return self.text end
-function methods:CreateTexture() return newFrame("Texture") end
-function methods:CreateFontString()
-    local region = newFrame("FontString")
-    self.lastFontString = region
-    return region
-end
+function methods:GetText() return rawget(self, "text") end
+function methods:CreateTexture(name) return newFrame("Texture", name, self, true) end
+function methods:CreateFontString(name) return newFrame("FontString", name, self, true) end
 
-function CreateFrame(kind, name) return newFrame(kind, name) end
+function CreateFrame(kind, name, parent) return newFrame(kind, name, parent) end
 UIParent = newFrame("Frame", "UIParent")
-Minimap = newFrame("Frame", "Minimap")
+UIParent.width, UIParent.height = 1365.33, 768
+Minimap = newFrame("Frame", "Minimap", UIParent)
+function GetMouseFoci() return { Minimap } end
 
 function mock.fire(event, ...)
     -- A copy, because handlers create frames.
@@ -164,10 +211,29 @@ function mock.loadAddon(name)
     return true
 end
 
+local function addonName(index)
+    return type(index) == "number" and py.addon_name(index) or index
+end
+
 C_AddOns = {
     LoadAddOn = function(name) return mock.loadAddon(name) end,
     GetNumAddOns = function() return py.addon_count() end,
+    GetAddOnInfo = function(index)
+        local name = addonName(index)
+        return name, py.addon_meta(name, "Title"), py.addon_meta(name, "Notes"), true, nil
+    end,
+    IsAddOnLoaded = function(index) return mock.loaded[addonName(index)] == true end,
+    GetAddOnMetadata = function(index, field) return py.addon_meta(addonName(index), field) end,
 }
+
+---------------------------------------------------------------------------
+-- Screenshots: the game writes the file and then says so
+
+function Screenshot()
+    mock.fire("SCREENSHOT_STARTED")
+    py.screenshot(cvars.screenshotFormat)
+    C_Timer.After(0.1, function() mock.fire("SCREENSHOT_SUCCEEDED") end)
+end
 
 ---------------------------------------------------------------------------
 -- Reload: refused unless a click is in progress

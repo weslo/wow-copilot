@@ -23,26 +23,63 @@ export class LinkError extends Error {
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const DEFAULT_SCHEDULE = [[10, 0.5], [90, 2], [600, 10]];
-const DEFAULT_DORMANT = 30;
+/** The bridge's timing when its hello does not say: the same numbers as in Link.lua. */
+export const DEFAULT_TIMING = { first: 1, growth: 1.3, caps: [[180, 5], [600, 10]], dormant: 30 };
 
-/** How many slots the bridge can have loaded in `seconds` since its last message, at most. */
-export function estimatePolls(seconds, schedule = DEFAULT_SCHEDULE, dormant = DEFAULT_DORMANT) {
-  let polls = 0;
-  let from = 0;
-  for (const [until, every] of schedule) {
-    if (seconds <= from) break;
-    polls += (Math.min(seconds, until) - from) / every;
-    from = until;
+/**
+ * Walks through the bridge's slot loads after a message: the first comes `first` seconds
+ * later, each gap is `growth` times the one before, up to a cap that depends on how long the
+ * link has been quiet. Calls `visit(time, gap)` for each load; stops when it returns false.
+ */
+function walkLoads(timing, visit) {
+  let time = 0;
+  for (let n = 0; n < 100000; n++) {
+    const cap = timing.caps.find(([until]) => time < until);
+    const gap = cap ? Math.min(timing.first * timing.growth ** n, cap[1]) : timing.dormant;
+    time += gap;
+    if (visit(time, gap) === false) return;
   }
-  if (seconds > from) polls += (seconds - from) / dormant;
-  return Math.ceil(polls);
 }
 
-/** Seconds between slot loads once the bridge has been idle for `seconds`. */
-export function pollInterval(seconds, schedule = DEFAULT_SCHEDULE, dormant = DEFAULT_DORMANT) {
-  for (const [until, every] of schedule) if (seconds < until) return every;
-  return dormant;
+/** Version 0.1 of the bridge loaded slots at fixed rates: [[quiet for less than, every], ...]. */
+function legacy(timing) {
+  return Array.isArray(timing.schedule);
+}
+
+/** How many slots the bridge can have loaded in `seconds` since its last message, at most. */
+export function estimatePolls(seconds, timing = DEFAULT_TIMING) {
+  if (legacy(timing)) {
+    let polls = 0;
+    let from = 0;
+    for (const [until, every] of timing.schedule) {
+      if (seconds <= from) break;
+      polls += (Math.min(seconds, until) - from) / every;
+      from = until;
+    }
+    if (seconds > from) polls += (seconds - from) / timing.dormant;
+    return Math.ceil(polls);
+  }
+  let polls = 0;
+  walkLoads(timing, (time) => {
+    if (time > seconds) return false;
+    polls += 1;
+    return true;
+  });
+  return polls;
+}
+
+/** The longest wait for the next slot load, once the bridge has been quiet for `seconds`. */
+export function pollInterval(seconds, timing = DEFAULT_TIMING) {
+  if (legacy(timing)) {
+    for (const [until, every] of timing.schedule) if (seconds < until) return every;
+    return timing.dormant;
+  }
+  let found = timing.dormant;
+  walkLoads(timing, (time, gap) => {
+    found = gap;
+    return time <= seconds;
+  });
+  return found;
 }
 
 export class Link {
@@ -157,10 +194,19 @@ export class Link {
     return {
       ...this.last,
       ring: Number(this.hello.ring) || 0,
-      schedule: Array.isArray(this.hello.schedule) ? this.hello.schedule : DEFAULT_SCHEDULE,
-      dormant: Number(this.hello.dormant) || DEFAULT_DORMANT,
+      timing: this.timingOf(this.hello),
       reserve: Number(this.hello.reserve) || 0,
     };
+  }
+
+  /** How this bridge spaces its slot loads, from its hello. */
+  timingOf(hello) {
+    const t = hello.timing;
+    if (t && typeof t === 'object' && Number(t.first) > 0 && Number(t.growth) >= 1 && Array.isArray(t.caps) && Number(t.dormant) > 0) {
+      return { first: Number(t.first), growth: Number(t.growth), caps: t.caps.map(([until, gap]) => [Number(until), Number(gap)]), dormant: Number(t.dormant) };
+    }
+    if (Array.isArray(hello.schedule)) return { schedule: hello.schedule, dormant: Number(hello.dormant) || 30 };
+    return DEFAULT_TIMING;
   }
 
   /** Virtual seconds since the bridge's last message. */
@@ -253,7 +299,7 @@ export class Link {
       }
       const idle = this.idleSeconds(known);
       if (known.ack < id) {
-        const upTo = Math.min(known.ring, known.cursor + estimatePolls(idle, known.schedule, known.dormant) + 3);
+        const upTo = Math.min(known.ring, known.cursor + estimatePolls(idle, known.timing) + 3);
         for (let n = known.cursor + 1; n <= upTo; n++) {
           if (this.written.get(n) === signature(known.session)) continue;
           writeSlot(this.paths.addons, n, slotLua(n, { s: known.session, cmds: [entry] }));
@@ -262,7 +308,7 @@ export class Link {
         lastWindow = { session: known.session, from: known.cursor + 1, to: upTo };
       }
       if (deadline === null) {
-        const every = pollInterval(idle, known.schedule, known.dormant);
+        const every = pollInterval(idle, known.timing);
         deadline = Date.now() + timeoutMs + ((every * 1.5 + 2) * 1000) / this.scale;
       }
       if (Date.now() > deadline) {
@@ -278,7 +324,7 @@ export class Link {
             this.written.delete(n);
           }
         }
-        const parked = known.reserve > 0 && known.ring - known.cursor <= known.reserve + estimatePolls(idle, known.schedule, known.dormant);
+        const parked = known.reserve > 0 && known.ring - known.cursor <= known.reserve + estimatePolls(idle, known.timing);
         throw new LinkError('timeout', `The game did not answer command ${id} in time.`
           + (parked ? ' The bridge may have stopped its idle checks to save slots; the player can type /wcp in game, or reload.' : ''), { id });
       }

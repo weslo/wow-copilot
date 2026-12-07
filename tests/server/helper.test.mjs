@@ -1,6 +1,6 @@
 // Unit tests for the helper: node --test "tests/server/*.test.mjs"
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,8 +8,10 @@ import test from 'node:test';
 import * as addons from '../../server/lib/addons.mjs';
 import { interfaceFromVersion, normalizeGameDir, readBuildInfo } from '../../server/lib/game.mjs';
 import { acquireLock } from '../../server/lib/home.mjs';
+import * as im from '../../server/lib/image.mjs';
 import { Link, LinkError, estimatePolls, pollInterval } from '../../server/lib/link.mjs';
 import { checkSideEffects } from '../../server/lib/sidefx.mjs';
+import * as sync from '../../server/lib/sync.mjs';
 import { adler32 } from '../../server/lib/wire.mjs';
 import * as workspace from '../../server/lib/workspace.mjs';
 
@@ -168,13 +170,122 @@ test('side effects are recognised by name', () => {
   assert.deepEqual(categories('CastSpellByName("x"); C_UI.Reload()'), ['gameplay', 'session']);
 });
 
-test('the slot schedule is estimated from above', () => {
-  assert.equal(estimatePolls(0), 0);
-  assert.equal(estimatePolls(10), 20);
-  assert.equal(estimatePolls(90), 60);
-  assert.equal(estimatePolls(600), 111);
-  assert.equal(estimatePolls(660), 113);
-  assert.deepEqual([pollInterval(5), pollInterval(50), pollInterval(300), pollInterval(1000)], [0.5, 2, 10, 30]);
+test('the slot loads are estimated from above', () => {
+  // After a message: 1 s, then gaps growing by 1.3, capped at 5 s, then 10 s, then 30 s.
+  assert.deepEqual([0, 0.9, 1, 2.3, 10, 90, 600, 660].map((s) => estimatePolls(s)), [0, 0, 1, 2, 5, 21, 81, 83]);
+  assert.deepEqual([0, 1.5, 100, 300, 1000].map((s) => Math.round(pollInterval(s) * 10) / 10), [1, 1.3, 5, 10, 30]);
+  // Version 0.1 of the bridge announced fixed rates instead.
+  const old = { schedule: [[10, 0.5], [90, 2], [600, 10]], dormant: 30 };
+  assert.deepEqual([10, 90, 600, 660].map((s) => estimatePolls(s, old)), [20, 60, 111, 113]);
+  assert.deepEqual([5, 50, 300, 1000].map((s) => pollInterval(s, old)), [0.5, 2, 10, 30]);
+});
+
+test('pictures are cut out, shrunk and written as PNG', () => {
+  // 64 x 48, grey, with a red block at columns 20..39, rows 10..29.
+  const image = { width: 64, height: 48, data: Buffer.alloc(64 * 48 * 4, 60) };
+  for (let y = 10; y < 30; y++) for (let x = 20; x < 40; x++) image.data.set([255, 0, 0, 255], (y * 64 + x) * 4);
+  const cut = im.crop(image, { left: 20, top: 10, width: 20, height: 20 });
+  assert.deepEqual([cut.width, cut.height, ...cut.data.subarray(0, 3), ...cut.data.subarray(-4, -1)], [20, 20, 255, 0, 0, 255, 0, 0]);
+  const small = im.shrink(image, 2);
+  assert.deepEqual([small.width, small.height, ...small.data.subarray((5 * 32 + 10) * 4, (5 * 32 + 10) * 4 + 3)], [32, 24, 255, 0, 0]);
+  const back = im.decodePng(im.encodePng(image));
+  assert.deepEqual([back.width, back.height], [64, 48]);
+  assert.ok(back.data.equals(Buffer.from(image.data).fill(255, 0, 0)) || [...back.data].every((v, i) => (i % 4 === 3 ? v === 255 : v === image.data[i])));
+  // A frame at left 100, bottom 200, 256 x 128 on the 768-high scaled screen, in a 1080-high picture.
+  assert.deepEqual(im.frameBox([100, 200, 256, 128], 1920, 1080), { left: 140, top: 618, width: 361, height: 181 });
+  assert.deepEqual(im.frameBox([100, 200, 256, 128], 1920, 1080, 2000), { left: 0, top: 0, width: 1920, height: 1080 }, 'padding stops at the edge');
+  assert.equal(im.frameBox([5000, 200, 10, 10], 1920, 1080), null, 'a frame off the screen has no box');
+});
+
+test('the helper knows which files the game already has', () => {
+  const root = path.join(temp('wcp-ws-'), 'ui');
+  workspace.scaffold(TEMPLATE, root, { addon: 'UI', interfaceVersion: 16001 });
+  const found = workspace.findWorkspace(root);
+  const home = temp('wcp-home-');
+  const write = (rel, text) => fs.writeFileSync(path.join(found.addonDir, rel), text);
+  write('modules/Clock.lua', '-- one\n');
+  // The interface loaded a moment from now: everything on disk is older, so the game has it.
+  const hello = { session: 'aaaa1111', stamp: Date.now() + 5000, up: 2 };
+  let state = sync.ensureApplied(home, found, hello);
+  assert.deepEqual(sync.pendingChanges(found, state), { changed: [], removed: [] });
+
+  // Files written after the load are not in the game.
+  const later = new Date(Date.now() + 60000);
+  write('modules/Clock.lua', '-- two\n');
+  write('modules/New.lua', '-- new\n');
+  write('Runtime.lua', '-- changed\n');
+  for (const rel of ['modules/Clock.lua', 'modules/New.lua', 'Runtime.lua']) fs.utimesSync(path.join(found.addonDir, rel), later, later);
+  assert.deepEqual(sync.pendingChanges(found, state).changed.sort(), ['Runtime.lua', 'modules/Clock.lua', 'modules/New.lua']);
+  assert.deepEqual(sync.pendingChanges(found, state).changed.filter(sync.isModuleFile).sort(), ['modules/Clock.lua', 'modules/New.lua']);
+
+  // What the helper sent is in the game until the file changes again.
+  state.files['modules/Clock.lua'] = sync.hashFile(path.join(found.addonDir, 'modules/Clock.lua'));
+  sync.saveApplied(home, found, state);
+  state = sync.ensureApplied(home, found, hello);
+  assert.ok(!sync.pendingChanges(found, state).changed.includes('modules/Clock.lua'));
+  write('modules/Clock.lua', '-- three\n');
+  assert.ok(sync.pendingChanges(found, state).changed.includes('modules/Clock.lua'));
+
+  // The TOC's module list may change without a reload; anything else in it may not.
+  workspace.syncToc(found);
+  assert.ok(!sync.pendingChanges(found, state).changed.includes('UI.toc'));
+  fs.appendFileSync(found.toc, '## X-Extra: 1\n');
+  assert.ok(sync.pendingChanges(found, state).changed.includes('UI.toc'));
+
+  // A module the game still runs, whose file is gone.
+  state.modules = [{ name: 'Old', file: 'modules/Old.lua' }, { name: 'Clock', file: 'modules/Clock.lua' }];
+  assert.deepEqual(sync.pendingChanges(found, state).removed, ['modules/Old.lua']);
+
+  // A reload starts over.
+  assert.deepEqual(sync.ensureApplied(home, found, { session: 'bbbb2222', stamp: Date.now(), up: 1 }).files, {});
+});
+
+test('an untouched runtime is brought up to date and a changed one is left alone', () => {
+  const root = path.join(temp('wcp-ws-'), 'ui');
+  workspace.scaffold(TEMPLATE, root, { addon: 'My-UI', title: 'My UI', interfaceVersion: 16001, slash: 'mine' });
+  let found = workspace.findWorkspace(root);
+  const history = path.join(ROOT, 'templates', 'runtime-history');
+  assert.equal(workspace.upgradeRuntime(TEMPLATE, history, found, 16001).status, 'current');
+
+  // A workspace made by version 1: the old runtime, and no notes about it in wow-copilot.json.
+  const values = workspace.templateValues('My-UI', 'My UI', 16001, 'mine');
+  const old = fs.readFileSync(path.join(history, '1.lua'), 'utf8').replace(/\{\{([A-Z]+)\}\}/g, (whole, key) => values[key] ?? whole);
+  const runtime = path.join(found.addonDir, 'Runtime.lua');
+  fs.writeFileSync(runtime, old.replace(/\n/g, '\r\n'));
+  fs.writeFileSync(path.join(root, 'wow-copilot.json'), JSON.stringify({ v: 1, addon: 'My-UI' }));
+  found = workspace.findWorkspace(root);
+  assert.deepEqual(workspace.upgradeRuntime(TEMPLATE, history, found, 16001), { status: 'updated', from: '1', version: '2' });
+  assert.match(fs.readFileSync(runtime, 'utf8'), /SLASH_MY_UI1 = "\/mine"/, 'the slash command survives');
+  found = workspace.findWorkspace(root);
+  assert.equal(workspace.upgradeRuntime(TEMPLATE, history, found, 16001).status, 'current');
+
+  fs.appendFileSync(runtime, '-- my own change\n');
+  fs.writeFileSync(path.join(root, 'wow-copilot.json'), JSON.stringify({ v: 1, addon: 'My-UI', runtime: { sha256: 'something else' } }));
+  found = workspace.findWorkspace(root);
+  assert.equal(workspace.upgradeRuntime(TEMPLATE, history, found, 16001).status, 'modified');
+  assert.match(fs.readFileSync(runtime, 'utf8'), /my own change/);
+});
+
+const hasLuacheck = spawnSync('luacheck --version', { shell: true }).status === 0;
+
+test('the lint hook speaks up only about Lua errors in a workspace', { skip: !hasLuacheck }, () => {
+  const root = path.join(temp('wcp-ws-'), 'ui');
+  workspace.scaffold(TEMPLATE, root, { addon: 'UI', interfaceVersion: 16001 });
+  const hook = (file) => spawnSync(process.execPath, [path.join(ROOT, 'hooks', 'lint.mjs')], {
+    input: JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Edit', tool_input: { file_path: file } }), encoding: 'utf8',
+  });
+  const good = path.join(root, 'UI', 'modules', 'Good.lua');
+  fs.writeFileSync(good, 'local ADDON, ns = ...\nlocal M = ns.NewModule("Good")\nfunction M:OnEnable() end\n');
+  assert.equal(hook(good).status, 0);
+  const bad = path.join(root, 'UI', 'modules', 'Bad.lua');
+  fs.writeFileSync(bad, 'local ADDON, ns = ...\nfunction (\n');
+  const result = hook(bad);
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /luacheck found 1 error.*Bad\.lua:2/s);
+  const elsewhere = path.join(temp('wcp-other-'), 'x.lua');
+  fs.writeFileSync(elsewhere, 'function (\n');
+  assert.equal(hook(elsewhere).status, 0, 'a file outside any workspace is none of its business');
+  assert.equal(hook(path.join(root, 'README.md')).status, 0);
 });
 
 test('a command is written ahead of the bridge and its reply is read from the log', async () => {
@@ -262,7 +373,8 @@ test('the MCP server answers the handshake and runs a tool', async () => {
     server.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
     const tools = await call(2, 'tools/list');
     assert.deepEqual(tools.result.tools.map((t) => t.name).sort(),
-      ['wow_apply', 'wow_doctor', 'wow_errors', 'wow_eval', 'wow_link', 'wow_reload', 'wow_setup', 'wow_status']);
+      ['wow_apply', 'wow_checkpoint', 'wow_doctor', 'wow_errors', 'wow_eval', 'wow_inspect', 'wow_link', 'wow_reload', 'wow_screenshot', 'wow_setup', 'wow_status',
+        'wow_undo']);
     for (const tool of tools.result.tools) assert.equal(tool.inputSchema.type, 'object');
     const status = await call(3, 'tools/call', { name: 'wow_status', arguments: {} });
     assert.match(status.result.content[0].text, /not set up/);

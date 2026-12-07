@@ -36,12 +36,22 @@ CLOCK = '''local ADDON, ns = ...
 local M = ns.NewModule("Clock")
 
 function M:OnEnable()
-    local frame = self:Frame("Frame", nil, UIParent)
+    local frame = self:Frame("Frame", "TestUIClock", UIParent)
+    frame:SetSize(120, 16)
     frame:SetPoint("TOP", Minimap, "BOTTOM", 0, -6)
     local text = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     text:SetText(date("%H:%M"))
     self:Every(1, function() text:SetText(date("%H:%M")) end)
     TestUI_ClockShown = true
+    TestUI_ClockVersion = 1
+end
+'''
+
+HELLO = '''local ADDON, ns = ...
+local M = ns.NewModule("%s")
+
+function M:OnEnable()
+    %s
 end
 '''
 
@@ -63,6 +73,7 @@ class Game:
         self.addons = os.path.join(root, "Interface", "AddOns")
         self.log_file = os.path.join(root, "Logs", "General.log")
         self.saved_dir = os.path.join(root, "WTF", "Account", "TEST", "SavedVariables")
+        self.shots = os.path.join(root, "Screenshots")
         self.buffer = bytearray()
         self.known_addons = set()
         self.known_files = set()
@@ -98,6 +109,30 @@ class Game:
                 handle.write(self.buffer)
             self.flushes.append(len(self.buffer))
             self.buffer = bytearray()
+
+    def screenshot(self, fmt):
+        """A 640 x 360 picture: grey, with a magenta box where every mock frame says it is."""
+        os.makedirs(self.shots, exist_ok=True)
+        stamp = datetime.datetime.now().strftime("%m%d%y_%H%M%S")
+        width, height = 640, 360
+        k = height / 768.0
+        left, top, box_w, box_h = int(100 * k), int(height - 328 * k), int(256 * k), int(128 * k)
+        ext = {"jpeg": "jpg", "tga": "tga", "png": "png"}.get(fmt, "jpg")
+        path = os.path.join(self.shots, "WoWScrnShot_%s.%s" % (stamp, ext))
+        if ext == "tga":
+            grey, magenta = bytes((40, 40, 40)), bytes((255, 0, 255))  # blue, green, red
+            rows = []
+            for y in range(height):
+                if top <= y < top + box_h:
+                    rows.append(grey * left + magenta * box_w + grey * (width - left - box_w))
+                else:
+                    rows.append(grey * width)
+            header = bytes([0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, width & 255, width >> 8, height & 255, height >> 8, 24, 0x20])
+            data = header + b"".join(rows)
+        else:
+            data = bytes([0xFF, 0xD8, 0xFF, 0xD9])
+        with open(path, "wb") as handle:
+            handle.write(data)
 
     def toc(self, name):
         try:
@@ -150,6 +185,9 @@ class Session:
             "log": game.log,
             "addon_files": addon_files,
             "addon_count": lambda: len(game.known_addons),
+            "addon_name": lambda index: sorted(game.known_addons)[int(index) - 1],
+            "addon_meta": game.meta,
+            "screenshot": game.screenshot,
         })
         with open(MOCK, "r", encoding="utf-8") as handle:
             lua.execute(handle.read())
@@ -248,12 +286,13 @@ def main():
     failures = []
     transcript = []
 
-    def tool(name, cwd=workspace, **args):
+    def tool(tool_name, cwd=workspace, extra_env=None, **args):
         started = time.time()
-        done = subprocess.run([node, CLI, name, "--json", json.dumps(args)], env=env, cwd=cwd if os.path.isdir(cwd) else work,
+        done = subprocess.run([node, CLI, tool_name, "--json", json.dumps(args)], env=dict(env, **(extra_env or {})),
+                              cwd=cwd if os.path.isdir(cwd) else work,
                               capture_output=True, text=True, encoding="utf-8", timeout=120)
         text = (done.stdout + done.stderr).strip()
-        transcript.append("$ %s %s  (%.1f s, exit %d)\n%s\n" % (name, json.dumps(args), time.time() - started, done.returncode, text))
+        transcript.append("$ %s %s  (%.1f s, exit %d)\n%s\n" % (tool_name, json.dumps(args), time.time() - started, done.returncode, text))
         if VERBOSE:
             print(transcript[-1])
         return text
@@ -267,8 +306,8 @@ def main():
             check("%s: expected %r in the output" % (name, needle), needle in text)
 
     # --- Setup, before the game runs -------------------------------------------------
-    out = tool("setup", game_dir=game_dir, workspace_dir=workspace, addon_name=ADDON, addon_title="Test UI", ring_size=60)
-    expect("setup", out, "installed as AddOns\\WowCopilot", "60 slot addons", "Workspace: created", "now points")
+    out = tool("setup", game_dir=game_dir, workspace_dir=workspace, addon_name=ADDON, addon_title="Test UI", ring_size=300)
+    expect("setup", out, "installed as AddOns\\WowCopilot", "300 slot addons", "Workspace: created", "now points")
     check("the workspace addon is linked into AddOns", os.path.isfile(os.path.join(game_dir, "Interface", "AddOns", ADDON, ADDON + ".toc")))
     out = tool("setup", game_dir=game_dir, workspace_dir=workspace)
     expect("setup again", out, "updated", "already exists", "already points")
@@ -283,7 +322,7 @@ def main():
     try:
         # --- First contact: the bridge is idle and has to be knocked awake -------------
         out = tool("status")
-        expect("status", out, "Game: connected", "interface 16001", "of 60 left", ADDON + ": no modules")
+        expect("status", out, "Game: connected", "interface 16001", "of 300 left", ADDON + ": no modules")
 
         # --- Running Lua ---------------------------------------------------------------
         expect("eval expression", tool("eval", code="1 + 1"), "returned 1 value", "1: 2")
@@ -305,12 +344,88 @@ def main():
         runner.auto_reload = True
         out = tool("apply", reason="Add a clock under the minimap.")
         runner.auto_reload = False
-        expect("apply", out, "Added to the TOC: modules\\Broken.lua, modules\\Clock.lua", "The interface reloaded",
-               "Clock enabled", "Broken failed", "Lua errors from %s while loading: 1" % ADDON, "modules/Broken.lua:6")
-        check("the game went through a reload", runner.sessions == 2)
+        expect("apply", out, "Added to the TOC: modules\\Broken.lua, modules\\Clock.lua", "Applied live, without a reload",
+               "Clock enabled", "Broken failed", "Lua errors raised by this change: 1", "modules/Broken.lua:6")
+        check("new modules need no reload", runner.sessions == 1)
         expect("the clock module ran", tool("eval", code="TestUI_ClockShown"), "1: true")
         out = tool("errors", all=True)
         expect("errors", out, "modules/Broken.lua:6", "attempt to index local 'missing'")
+
+        # --- The live loop: change modules in the running game, with no reload ---------
+        def write_module(name, text):
+            with open(os.path.join(modules, name), "w", encoding="utf-8") as handle:
+                handle.write(text)
+
+        expect("nothing to apply", tool("apply"), "Nothing to apply")
+        write_module("Clock.lua", CLOCK.replace("ClockVersion = 1", "ClockVersion = 2"))
+        expect("status shows what is not applied yet", tool("status"), "Not yet in the game: modules/Clock.lua")
+        out = tool("apply")
+        expect("live apply", out, "Applied live, without a reload: modules/Clock.lua", "Clock enabled", "Lua errors raised by this change: none")
+        check("a live apply does not reload", runner.sessions == 1)
+        expect("the new version runs", tool("eval", code="TestUI_ClockVersion"), "1: 2")
+        expect("status after a live apply", tool("status"), "The game has every file of the addon as it is on disk")
+
+        write_module("Hello.lua", HELLO % ("Hello", "local missing = nil\n    missing.field = 1"))
+        out = tool("apply")
+        expect("a new module that fails", out, "Added to the TOC: modules\\Hello.lua", "Applied live", "Hello failed",
+               "modules/Hello.lua:6", "Lua errors raised by this change: 1")
+        write_module("Hello.lua", HELLO % ("Howdy", "TestUI_Howdy = true"))
+        out = tool("apply")
+        expect("a module renamed inside its file", out, "Howdy enabled", "Lua errors raised by this change: none")
+        check("the old name is gone", "Hello" not in out.split("Modules:")[-1])
+        write_module("Hello.lua", "local ADDON, ns = ...\nlocal M = ns.NewModule('Howdy')\nfunction M:OnEnable( end\n")
+        out = tool("apply", extra_env={"WOW_COPILOT_NO_LUACHECK": "1"})
+        expect("a file that does not compile", out, "modules/Hello.lua did not load", "Hello.lua:3:")
+        os.remove(os.path.join(modules, "Hello.lua"))
+        out = tool("apply")
+        expect("a deleted module", out, "Removed from the TOC: modules\\Hello.lua", "Removed from the game, because their files are gone: Howdy")
+
+        runtime_file = os.path.join(workspace, ADDON, "Runtime.lua")
+        with open(runtime_file, "a", encoding="utf-8") as handle:
+            handle.write("-- a change that only a reload picks up\n")
+        expect("live mode refuses what needs a reload", tool("apply", mode="live"), "Not applied: these files are only read at a reload: Runtime.lua")
+        runner.auto_reload = True
+        out = tool("apply")
+        runner.auto_reload = False
+        expect("a change that needs a reload", out, "A reload is needed", "Runtime.lua", "The interface reloaded", "Clock enabled",
+               "Broken failed", "Lua errors from %s while loading: 1" % ADDON, "modules/Broken.lua:6")
+        check("that apply went through a reload", runner.sessions == 2)
+
+        # --- Looking at the interface --------------------------------------------------
+        out = tool("inspect", what="frame", name="TestUIClock")
+        expect("inspect frame", out, "TestUIClock: Frame, visible", "120 x 16", "anchor: TOP to Minimap BOTTOM, offset 0, -6", "parent UIParent", "FontString")
+        out = tool("inspect", what="api", names=["C_Timer", "C_Timer.After", "NoSuchThing"])
+        expect("inspect api", out, "C_Timer: table", "After()", "C_Timer.After: function", "NoSuchThing: does not exist")
+        expect("inspect tree", tool("inspect", what="tree", name="UIParent", depth=1), "UIParent: Frame", "  TestUIClock: Frame, shown")
+        expect("inspect focus", tool("inspect", what="focus"), "Minimap: Frame", "inside: UIParent")
+        expect("inspect screen", tool("inspect", what="screen"), "640 x 360 pixels")
+        expect("inspect addons", tool("inspect", what="addons"), "TestUI", "WowCopilot", "300 of them wow-copilot slots")
+        expect("inspect something missing", tool("inspect", what="frame", name="NoSuchFrame"), "there is nothing called NoSuchFrame")
+
+        out = tool("screenshot", frame="TestUIClock")
+        expect("screenshot of a frame", out, "Screenshot of TestUIClock", "153 x 93 pixels", "[picture attached: image/png")
+        saved = re.search(r"saved as (.+\.png)\.", out)
+        check("the picture was saved", saved is not None and os.path.isfile(saved.group(1)))
+        expect("screenshot of the screen", tool("screenshot"), "the whole screen: 640 x 360 pixels")
+        check("the game's own TGA files were cleaned up", not [n for n in os.listdir(game.shots) if n.endswith(".tga")])
+        expect("the screenshot format was put back", tool("inspect", what="cvars", names=["screenshotFormat", "noSuchSetting"]),
+               'screenshotFormat = "jpeg"', "noSuchSetting = (no such setting)")
+
+        # --- Checkpoints and undo ------------------------------------------------------
+        expect("checkpoint", tool("checkpoint", message="Clock, version two"), "Saved checkpoint")
+        expect("nothing to checkpoint", tool("checkpoint", message="Again"), "Nothing to save")
+        write_module("Clock.lua", CLOCK.replace("ClockVersion = 1", "ClockVersion = 3"))
+        expect("apply version three", tool("apply"), "Applied live")
+        expect("version three runs", tool("eval", code="TestUI_ClockVersion"), "1: 3")
+        out = tool("undo")
+        expect("undo of unsaved changes", out, "Set aside the changes", "Applied live, without a reload: modules/Clock.lua")
+        expect("version two is back", tool("eval", code="TestUI_ClockVersion"), "1: 2")
+        write_module("Clock.lua", CLOCK.replace("ClockVersion = 1", "ClockVersion = 4"))
+        tool("apply")
+        tool("checkpoint", message="Clock, version four")
+        out = tool("undo")
+        expect("undo of a checkpoint", out, "Undid checkpoint", "Clock, version four", "Applied live")
+        expect("version two is back again", tool("eval", code="TestUI_ClockVersion"), "1: 2")
 
         # --- Combat: an eval waits for the fight to end --------------------------------
         runner.in_game(lambda session: session.mock.setCombat(True))
@@ -338,15 +453,15 @@ def main():
 
         out = tool("status")
         expect("status at the end", out, "Game: connected", "Clock enabled", "Lua errors this session: 1")
-        left = re.search(r"Slots: (\d+) of 60 left", out)
-        check("slots are being counted", left is not None and 0 < int(left.group(1)) < 60)
+        left = re.search(r"Slots: (\d+) of 300 left", out)
+        check("slots are being counted", left is not None and 0 < int(left.group(1)) < 300)
     finally:
         runner.stop.set()
         runner.thread.join(timeout=10)
 
     if runner.crash:
         failures.append("the mock game crashed: %r" % runner.crash)
-    expected = ("Broken.lua",)
+    expected = ("Broken.lua", "Hello.lua")
     surprises = [e for e in runner.errors if not any(text in e for text in expected)]
     check("unexpected Lua errors: %s" % surprises[:5], not surprises)
     check("the log reached the disk in buffer-sized pieces", len(game.flushes) > 5 and min(game.flushes) >= 49152)

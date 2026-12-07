@@ -44,7 +44,10 @@ async function handle(message) {
       return;
     case 'tools/call': {
       const result = await callTool(context, params?.name, params?.arguments);
-      reply({ content: [{ type: 'text', text: result.text }], isError: result.isError });
+      reply({
+        content: [{ type: 'text', text: result.text }, ...result.images.map((image) => ({ type: 'image', data: image.data, mimeType: image.mimeType }))],
+        isError: result.isError,
+      });
       return;
     }
     default:

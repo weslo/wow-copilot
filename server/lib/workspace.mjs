@@ -4,6 +4,7 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { checkAddonName } from './addons.mjs';
 
 export const WORKSPACE_FILE = 'wow-copilot.json';
@@ -28,6 +29,9 @@ export function templateValues(addon, title, interfaceVersion, slash) {
 function fill(text, values) {
   return text.replace(/\{\{([A-Z]+)\}\}/g, (whole, key) => (key in values ? values[key] : whole));
 }
+
+const unix = (text) => text.replace(/\r\n/g, '\n');
+const sha256 = (text) => crypto.createHash('sha256').update(unix(text)).digest('hex');
 
 function isEmptyDir(dir) {
   try {
@@ -67,6 +71,12 @@ export function scaffold(templateDir, root, { addon, title, interfaceVersion, sl
   fs.mkdirSync(root, { recursive: true });
   copy(templateDir, root);
   fs.mkdirSync(path.join(root, addon, 'modules'), { recursive: true });
+  // Remembered for later: what to fill into a newer Runtime.lua, and whether the one written
+  // now is still untouched when that time comes.
+  const runtime = fs.readFileSync(path.join(root, addon, 'Runtime.lua'), 'utf8');
+  fs.writeFileSync(path.join(root, WORKSPACE_FILE), JSON.stringify({
+    v: 1, addon, title: values.TITLE, slash: values.SLASH, runtime: { sha256: sha256(runtime) },
+  }, null, 2) + '\n');
   return { root, addon, addonDir: path.join(root, addon), files: written };
 }
 
@@ -97,7 +107,7 @@ export function findWorkspace(start) {
       const addon = config.addon;
       checkAddonName(addon);
       const addonDir = path.join(dir, addon);
-      return { root: dir, addon, addonDir, toc: path.join(addonDir, `${addon}.toc`) };
+      return { root: dir, addon, addonDir, toc: path.join(addonDir, `${addon}.toc`), config, configFile: file };
     }
     const parent = path.dirname(dir);
     if (parent === dir) return null;
@@ -157,8 +167,51 @@ export function syncToc(workspace) {
   };
 }
 
+/** A TOC without its module list: what has to stay the same for a change to load without a reload. */
+export function tocCore(text) {
+  const lines = text.split(/\r?\n/);
+  const begin = lines.indexOf(BEGIN);
+  const end = lines.indexOf(END);
+  if (begin !== -1 && end > begin) lines.splice(begin + 1, end - begin - 1);
+  return lines.join('\n').trimEnd();
+}
+
+/**
+ * Brings the workspace's Runtime.lua up to the version this plugin ships, but only when the
+ * file is still exactly what an earlier version wrote. A runtime the user has changed is
+ * theirs and is left alone.
+ */
+export function upgradeRuntime(templateDir, historyDir, workspace, interfaceVersion) {
+  const file = path.join(workspace.addonDir, 'Runtime.lua');
+  let current;
+  try {
+    current = unix(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return { status: 'missing' };
+  }
+  const toc = fs.existsSync(workspace.toc) ? fs.readFileSync(workspace.toc, 'utf8') : '';
+  const title = workspace.config.title || /^## Title:\s*(.+)$/m.exec(toc)?.[1]?.trim() || workspace.addon;
+  const slash = workspace.config.slash || /^SLASH_[A-Z0-9_]+1 = "\/([a-z0-9]+)"/m.exec(current)?.[1];
+  const values = templateValues(workspace.addon, title, interfaceVersion, slash);
+  const version = (text) => /version = "(\d+)"/.exec(text)?.[1] ?? '?';
+  const latest = fill(unix(fs.readFileSync(path.join(templateDir, '__ADDON__', 'Runtime.lua'), 'utf8')), values);
+  if (current === latest) return { status: 'current', version: version(latest) };
+  let pristine = workspace.config.runtime?.sha256 === sha256(current);
+  if (!pristine) {
+    for (const name of fs.existsSync(historyDir) ? fs.readdirSync(historyDir) : []) {
+      if (fill(unix(fs.readFileSync(path.join(historyDir, name), 'utf8')), values) === current) pristine = true;
+    }
+  }
+  if (!pristine) return { status: 'modified', version: version(current), latest: version(latest) };
+  fs.writeFileSync(file, latest);
+  const config = { ...workspace.config, title: values.TITLE, slash: values.SLASH, runtime: { sha256: sha256(latest) } };
+  fs.writeFileSync(workspace.configFile, JSON.stringify(config, null, 2) + '\n');
+  return { status: 'updated', from: version(current), version: version(latest) };
+}
+
 /** Runs luacheck on the addon when it is installed. Returns null when it is not. */
 export function lint(workspace) {
+  if (process.env.WOW_COPILOT_NO_LUACHECK) return null;
   // On Windows luacheck is often a .bat file, which only a shell can start. The command line
   // is fixed text and runs inside the addon folder, so nothing from outside reaches the shell.
   const options = { cwd: workspace.addonDir, encoding: 'utf8', windowsHide: true, timeout: 30000 };

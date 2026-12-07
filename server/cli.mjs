@@ -50,6 +50,7 @@ async function main() {
     const name = command.startsWith('wow_') ? command : `wow_${command}`;
     const result = await callTool(context, name, parseArgs(rest));
     console.log(result.text);
+    for (const image of result.images) console.log(`[picture attached: ${image.mimeType}, ${Math.round(image.data.length * 0.75)} bytes]`);
     return result.isError ? 1 : 0;
   } finally {
     context.close();

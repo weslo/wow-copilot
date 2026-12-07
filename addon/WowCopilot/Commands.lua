@@ -4,17 +4,23 @@
 --   status   what the bridge knows about itself and the client
 --   errors   Lua errors, warnings and blocked actions since an id
 --   eval     run a piece of Lua and describe what it returned
+--   load     run module files of a workspace addon in place of the loaded ones (no reload)
+--   inspect  one of the fixed, read-only questions in Inspect.lua
+--   screenshot  have the game take a screenshot
 --   reload   show the player a button that reloads the interface
 --
--- During combat an eval waits until combat ends: the bridge carries nothing about a fight
--- out of the game while the fight is on. Errors and acknowledgements still go out.
+-- During combat eval, load, inspect and screenshot wait until combat ends: the bridge
+-- carries nothing about a fight out of the game while the fight is on, and does not change
+-- the interface under the player's hands. Errors and acknowledgements still go out.
 
 local _, ns = ...
 local B = ns.B
 local L = B.link
 
-local C = { deferred = {} }
+local C = { deferred = {}, LATER = {} }
 B.commands = C
+
+local WAITS_FOR_COMBAT = { eval = true, load = true, inspect = true, screenshot = true }
 
 ---------------------------------------------------------------------------
 -- Describing Lua values as text
@@ -110,6 +116,7 @@ local function reply(cmd, data)
     data.kind = cmd.kind
     L.send("reply", data)
 end
+C.reply = reply
 
 local function status()
     local getCVar = (C_CVar and C_CVar.GetCVar) or GetCVar
@@ -200,6 +207,57 @@ function handlers.eval(cmd)
     return runEval(cmd)
 end
 
+-- Replaces modules of a workspace addon in the running game. The addon's own runtime does
+-- the work; errors it raises are caught by the error handler like any other.
+function handlers.load(cmd)
+    local api = B.boot.registry[cmd.addon]
+    if type(api) ~= "table" or type(api.Load) ~= "function" then
+        return { ok = false, stage = "bridge",
+            error = "The addon " .. B.text(cmd.addon, 60) .. " is not loaded, or its Runtime.lua cannot load modules." }
+    end
+    local firstNew = B.errors.lastId
+    local results = { n = 0 }
+    local files = type(cmd.files) == "table" and cmd.files or {}
+    for i = 1, #files do
+        local entry = files[i]
+        local item = { file = B.text(entry.file, 200) }
+        local called, ran, message, declared = pcall(api.Load, entry.file, entry.code)
+        if not called then
+            item.ok, item.error = false, B.text(ran, 600)
+        else
+            item.ok = ran and true or false
+            item.error = message ~= nil and B.text(message, 600) or nil
+            if type(declared) == "table" then
+                item.modules = { n = #declared }
+                for j = 1, #declared do item.modules[j] = B.text(declared[j], 80) end
+            end
+        end
+        results.n = results.n + 1
+        results[results.n] = item
+    end
+    local removed
+    if type(cmd.present) == "table" and type(api.Prune) == "function" then
+        local called, gone = pcall(api.Prune, cmd.present)
+        if called and type(gone) == "table" then
+            removed = { n = #gone }
+            for j = 1, #gone do removed[j] = B.text(gone[j], 80) end
+        end
+    end
+    return {
+        ok = true, results = results, removed = removed, runtime = type(api.version) == "string" and api.version or nil,
+        workspaces = B.boot.workspaces(), errors = B.errors.since(firstNew, 20),
+    }
+end
+
+function handlers.inspect(cmd)
+    return B.inspect.run(cmd)
+end
+
+function handlers.screenshot(cmd)
+    B.shot.take({ format = cmd.format, frame = cmd.frame }, function(data) reply(cmd, data) end)
+    return C.LATER
+end
+
 function handlers.reload(cmd)
     B.ui.showReload(type(cmd.reason) == "string" and cmd.reason or nil)
     return { ok = true, shown = true, combat = B.inCombat() }
@@ -213,11 +271,12 @@ local function execute(cmd)
     end
     local ok, data = pcall(handler, cmd)
     if not ok then data = { ok = false, error = "bridge error: " .. B.text(data, 600), stage = "bridge" } end
+    if data == C.LATER then return end -- the handler answers by itself, later
     reply(cmd, data)
 end
 
 function C.run(cmd)
-    if cmd.kind == "eval" and B.inCombat() then
+    if WAITS_FOR_COMBAT[cmd.kind] and B.inCombat() then
         C.deferred[#C.deferred + 1] = cmd
         L.send("note", { deferred = cmd.id, why = "combat" })
         return

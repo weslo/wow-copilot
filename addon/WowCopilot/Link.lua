@@ -23,15 +23,27 @@ local L = {
 }
 B.link = L
 
--- How often slots are loaded: { idle for less than this many seconds, seconds between loads }.
-L.schedule = { { 10, 0.5 }, { 90, 2 }, { 600, 10 } }
-L.dormantInterval = 30
+-- How often slots are loaded. Every load uses up a slot, so the bridge loads often only when
+-- a command is likely. After a message the next load comes `first` seconds later, and each
+-- gap is `growth` times the one before, up to a cap: { quiet for less than this many seconds,
+-- longest gap }. Past the last cap, or before any helper has been heard, it is `dormant`.
+-- The helper works out from the same numbers how far the bridge can have got.
+L.timing = { first = 1, growth = 1.3, caps = { { 180, 5 }, { 600, 10 } }, dormant = 30 }
+L.quietLoads = 0                    -- slots loaded since the last message in either direction
 L.reserve = math.min(100, math.floor(B.ring / 10)) -- slots kept back from idle polling
 L.budget = 200 * 1024 * 1024        -- log bytes per session before the bridge goes quiet
 
 local CHUNK = 3800                  -- hex digits per log line; the client cuts lines near 4,089 bytes
 local FILLER = "WCPF" .. string.rep("0", 3996)
 local FILLER_LINES = 13             -- 13 x 4,000 bytes is more than the 49,152-byte flush threshold
+
+local arm -- defined under "Timing"
+
+-- A message went out or a command came in: the quick loads start over.
+local function touch()
+    L.lastActivity = GetTime()
+    L.quietLoads = 0
+end
 
 ---------------------------------------------------------------------------
 -- Out
@@ -95,7 +107,12 @@ function L.send(kind, data)
         rawlog(string.format("WCP2 %s %d %d/%d %s %s", B.session, L.seq, i, parts,
             hex:sub((i - 1) * CHUNK + 1, i * CHUNK), sum))
     end
-    L.lastActivity = GetTime()
+    touch()
+    -- A message sent between two loads (an answer that had to wait, say) restarts the timer too.
+    if not L.inPoll and (L.state == "active" or L.state == "dormant" or L.state == "parked") then
+        L.state = "active"
+        arm()
+    end
     if not L.needFlush then
         L.needFlush = true
         B.after(0, L.flush)
@@ -106,8 +123,8 @@ end
 function L.hello(why, extra)
     local data = {
         why = why, bridge = B.version, install = B.install, ring = B.ring,
-        schedule = L.schedule, dormant = L.dormantInterval, reserve = L.reserve, combat = B.inCombat(),
-        build = { n = 4, GetBuildInfo() },
+        timing = L.timing, reserve = L.reserve, combat = B.inCombat(),
+        build = { n = 4, GetBuildInfo() }, up = math.floor(GetTime() - B.loadedAt),
     }
     if type(extra) == "table" then
         for k, v in pairs(extra) do data[k] = v end
@@ -161,7 +178,7 @@ local function handle(payload)
         local cmd = payload.cmds[i]
         if type(cmd) == "table" and type(cmd.id) == "number" and cmd.id > L.lastCommand then
             L.lastCommand = cmd.id
-            L.lastActivity = GetTime()
+            touch()
             if L.state ~= "active" then L.state = "active" end
             if type(cmd.exp) == "number" and time() > cmd.exp then
                 -- The helper stopped waiting for this one long ago. Running it now would surprise everyone.
@@ -222,17 +239,18 @@ end
 -- Timing
 
 local function nextDelay()
+    local T = L.timing
     if L.state == "active" then
-        local idle = GetTime() - (L.lastActivity or 0)
-        for i = 1, #L.schedule do
-            if idle < L.schedule[i][1] then return L.schedule[i][2] end
+        local quiet = GetTime() - (L.lastActivity or 0)
+        for i = 1, #T.caps do
+            if quiet < T.caps[i][1] then return math.min(T.first * T.growth ^ L.quietLoads, T.caps[i][2]) end
         end
         L.state = "dormant"
     end
-    return L.dormantInterval
+    return T.dormant
 end
 
-local function arm()
+arm = function()
     L.generation = L.generation + 1
     local generation = L.generation
     B.after(nextDelay(), function()
@@ -242,7 +260,11 @@ local function arm()
             L.state = "parked"
             return
         end
-        if L.poll() then arm() end
+        L.quietLoads = L.quietLoads + 1
+        L.inPoll = true
+        local more = L.poll()
+        L.inPoll = false
+        if more then arm() end
     end)
 end
 
@@ -257,7 +279,7 @@ function L.start(state)
         return
     end
     L.state = state
-    L.lastActivity = GetTime()
+    touch()
     arm()
 end
 

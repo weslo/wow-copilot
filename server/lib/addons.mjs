@@ -17,7 +17,8 @@ export const MIN_RING = 50;
 export const MAX_RING = 5000;
 export const DEFAULT_RING = 1000;
 const OWNED_NAME = /^WowCopilot(_Slot_\d{4})?$/;
-const BRIDGE_FILES = ['Json.lua', 'Core.lua', 'Errors.lua', 'Link.lua', 'Commands.lua', 'UI.lua', 'Boot.lua'];
+// Written by setup and by the helper, not copied from the plugin.
+const GENERATED = new Set(['Config.lua', 'Session.lua']);
 
 export function slotName(n) {
   return `${BRIDGE}_Slot_${String(n).padStart(4, '0')}`;
@@ -198,7 +199,9 @@ export function installBridge(gameDir, sourceDir, { ring = DEFAULT_RING, interfa
     .replace(/\r\n/g, '\n').replace(/^## Interface:.*$/m, `## Interface: ${interfaceVersion}`);
   if (!toc.split('\n').some((line) => line.startsWith(MARK))) throw new Error('The bridge TOC in the plugin lacks its marker line');
   makeFolder(addons, BRIDGE, toc);
-  for (const file of BRIDGE_FILES) {
+  // The TOC is the list of what the bridge consists of.
+  const files = toc.split('\n').map((line) => line.trim()).filter((line) => /^[A-Za-z0-9_]+\.lua$/.test(line) && !GENERATED.has(line));
+  for (const file of files) {
     const data = fs.readFileSync(path.join(sourceDir, file));
     if (!sameContent(path.join(addons, BRIDGE, file), data)) writeOwnedFile(addons, BRIDGE, [file], data);
   }

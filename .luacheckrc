@@ -14,6 +14,7 @@ files["addon/"] = {
     read_globals = {
         "C_AddOns", "C_CVar", "C_Log", "C_Timer", "C_UI", "CreateFrame", "GetBuildInfo", "GetCVar",
         "GetFramerate", "GetLocale", "GetTime", "InCombatLockdown", "LoadAddOn", "ReloadUI", "UIParent",
+        "GetCVarDefault", "GetMouseFoci", "GetMouseFocus", "GetPhysicalScreenSize", "Screenshot", "SetCVar",
         "debuglocals", "debugprofilestop", "debugstack", "geterrorhandler", "issecretvalue",
         "seterrorhandler", "time",
     },

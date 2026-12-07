@@ -25,9 +25,13 @@ specific to this repository.
 - **Saved settings** go in `self.db`, a table the game saves per module.
 - **The addon must work without wow-copilot.** Never call the bridge (`WowCopilot`) from a
   module.
-- **Apply with `wow_apply`**, then read what it reports. Do not ask the player to type
-  `/reload`; the tool shows them a button.
-- **Commit after each change the player accepts**, so every step can be undone.
+- **Apply with `wow_apply`**, then read what it reports. Module files go into the running game
+  without a reload. For anything else the tool shows the player a reload button; do not ask
+  them to type `/reload`.
+- **Give a module's main frame a global name** that starts with `{{ADDON}}`, so it can be
+  inspected and photographed by name.
+- **Save with `wow_checkpoint` after each change the player accepts**, so every step can be
+  undone with `wow_undo`.
 
 ## A module
 

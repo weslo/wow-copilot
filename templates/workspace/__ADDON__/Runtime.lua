@@ -18,7 +18,7 @@
 
 local ADDON, ns = ...
 
-local Runtime = { modules = {}, order = {}, started = false, version = "2" }
+local Runtime = { modules = {}, order = {}, started = false, version = "3" }
 ns.Runtime = Runtime
 
 local Module = {}
@@ -63,10 +63,21 @@ end
 ---------------------------------------------------------------------------
 -- What a module can ask for. Everything made through these is removed on disable.
 
+-- Frames this addon made through its modules. Weak, so it holds nothing alive.
+local ours = setmetatable({}, { __mode = "k" })
+
 -- CreateFrame, tracked. The frame is hidden and silenced when the module is switched off.
 function Module:Frame(kind, name, parent, template)
     local frame = CreateFrame(kind or "Frame", name, parent or UIParent, template)
     self._frames[#self._frames + 1] = frame
+    ours[frame] = true
+    if type(name) == "string" then
+        -- The game leaves a global name on the first frame that took it. When that frame is
+        -- an earlier one of ours (the module was switched off and on, or replaced), the name
+        -- moves to the new frame. A name that belongs to anything else is left alone.
+        local holder = _G[name]
+        if holder ~= frame and (holder == nil or ours[holder]) then _G[name] = frame end
+    end
     return frame
 end
 

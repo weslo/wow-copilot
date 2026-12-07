@@ -3,13 +3,13 @@
 Build your World of Warcraft: Forever interface by talking to Claude Code.
 
 You say what you want ("put a clock under my minimap"). Claude writes it as a module of your
-own addon, applies it to the running game, reads back any Lua error, and fixes it. You click
-one button in game when a reload is needed. You never copy an error message or edit Lua
-yourself, unless you want to.
+own addon, swaps it into the running game in about a second, reads back any Lua error, looks
+at the result in a screenshot the game takes, and fixes what is wrong. You keep playing. You
+never copy an error message or edit Lua yourself, unless you want to.
 
-**Status: early.** Phase 1 of the [plan](FEASIBILITY-AND-BUILDOUT-PLAN.md) works: setup, the
-link to the running game, error reports, running Lua for inspection, and applying changes by
-reload. Applying without a reload, screenshots and game knowledge come next.
+**Status: early.** Phases 1 and 2 of the [plan](FEASIBILITY-AND-BUILDOUT-PLAN.md) work: setup,
+the link to the running game, error reports, applying changes without a reload, inspection,
+screenshots and undo. Game knowledge and safety hardening come next.
 
 **Not affiliated with or endorsed by Blizzard Entertainment.** wow-copilot uses only what
 addons and ordinary files allow. Blizzard has not approved tools like this, and tolerates
@@ -21,11 +21,13 @@ rather than permits what they are built on. See [the plan's policy section](FEAS
 |---|---|
 | Write addon files into a workspace you own | Send key presses or clicks to the game |
 | Load code into the running game through small helper addons | Read or write the game's memory |
-| Read the game's own log file for answers and Lua errors | Capture your screen |
-| Show a "Reload now" button for you to click | Reload, cast, target, move or chat for you |
+| Read the game's own log file for answers and Lua errors | Capture your screen from outside the game |
+| Ask the game for its own screenshot, and cut a frame out of it | Reload, cast, target, move or chat for you |
+| Show a "Reload now" button for you to click, when a change needs a reload | Change anything during a fight |
 
 What Claude reads from the game (character name, zone, interface state, text from other
-addons) becomes part of your Claude Code session, like any file it reads.
+addons, and whatever is on screen when it takes a screenshot, chat included) becomes part of
+your Claude Code session, like any file it reads.
 
 ## Requirements
 
@@ -88,9 +90,12 @@ and works with wow-copilot removed, so you can publish it like any other addon.
 | Tool | What it does |
 |---|---|
 | `wow_status` | Is everything set up, and does the running game answer? |
-| `wow_apply` | Apply the workspace addon: update the TOC, lint, ask for a reload, return the boot report |
+| `wow_apply` | Apply the workspace addon. Module files go in live; anything else asks for a reload. Returns what runs and what failed. |
+| `wow_inspect` | Fixed, read-only questions: a frame, a tree of frames, whether an API exists, addons, settings, what is under the mouse |
+| `wow_screenshot` | The game's own screenshot, cut down to a frame |
 | `wow_errors` | Lua errors, warnings and blocked actions, with stacks |
 | `wow_eval` | Run a piece of Lua in the game and return the result, for looking and small experiments |
+| `wow_checkpoint`, `wow_undo` | Save a change as a git commit; take the last change back and apply the result |
 | `wow_reload` | Ask the player to reload and return the boot report |
 | `wow_setup`, `wow_link`, `wow_doctor` | Install, link a workspace, check the installation |
 
@@ -112,6 +117,7 @@ workspace and its link alone; `wow_link` with `unlink: true` removes the link.
 | `addon/WowCopilot/` | The bridge addon |
 | `server/` | The helper: `mcp.mjs` (MCP server), `cli.mjs`, and `lib/` |
 | `skills/` | What Claude is told: `build`, `setup`, `doctor`, `link` |
+| `hooks/` | Runs luacheck on a Lua file right after Claude edits it |
 | `templates/workspace/` | The scaffold for a user's workspace, including the module runtime |
 | `probe/` | The Phase 0 capability probe |
 | `tests/` | Unit tests, and end-to-end tests against a mock game client |

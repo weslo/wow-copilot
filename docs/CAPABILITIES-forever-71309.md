@@ -240,6 +240,20 @@ Consequences for the design:
 - **A reply costs about 52 KB of log**, so chatty exchanges should batch.
 - **First install is "copy the folders, then `/reload`"**, not "restart the game".
 
+## Learned later, in use
+
+Seen in the real game during Phases 1 and 2, on 2026-12-06.
+
+- **A global frame name stays with the first frame that took it.** `CreateFrame` with a name
+  that is already in use makes a new frame but leaves the global pointing at the old one. Code
+  that replaces a named frame has to move the name itself; the workspace runtime does.
+- **TGA screenshots are run-length compressed**: 9.0 MB for 2560x1440, not the 11 MB of raw
+  pixels. A file is complete when it decodes, not when it reaches a size.
+- **Saved module data survives a live swap**, because the runtime hands the same saved table
+  to the new version of a module.
+- **Slot use.** Ten changes, each applied and checked, used 115 slots in four minutes with
+  the bridge's timing as of version 0.2.
+
 ## Still open
 
 Carried into Phase 1, where the bridge can check each one in normal use. Loading a slot

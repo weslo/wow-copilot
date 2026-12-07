@@ -9,8 +9,9 @@ The player is in the game. You write Lua into their addon, the game loads it, an
 back what happened. They should never have to copy an error message or describe their screen
 to you.
 
-The tools are `wow_status`, `wow_apply`, `wow_errors`, `wow_eval` and `wow_reload`. If they
-are missing or `wow_status` says nothing is set up, use the `setup` skill first.
+The tools are `wow_status`, `wow_apply`, `wow_inspect`, `wow_screenshot`, `wow_errors`,
+`wow_eval`, `wow_checkpoint`, `wow_undo` and `wow_reload`. If they are missing or `wow_status`
+says nothing is set up, use the `setup` skill first.
 
 ## Before you write anything
 
@@ -34,21 +35,34 @@ are missing or `wow_status` says nothing is set up, use the `setup` skill first.
 ## The loop
 
 1. **Write or edit one module** in `<Addon>/modules/`. One feature is one file.
-2. **Call `wow_apply`** with a one-line `reason` the player will see. It lists the new file in
-   the TOC, runs luacheck if installed, and shows the player a "Reload now" button. Tell the
-   player the button is coming before you call it. The tool returns when they have clicked.
-3. **Read the boot report.** It lists each module as enabled or failed, with every Lua error
-   raised while loading, its stack, and the variables of the function that failed.
+2. **Call `wow_apply`.** Changed and new module files are swapped into the running game in
+   about a second, with nothing for the player to do. The old version of the module is taken
+   down first, and its saved settings (`self.db`) carry over.
+3. **Read the report.** It lists each module as enabled or failed, with every Lua error the
+   change raised, its file and line, its stack, and the variables of the function that failed.
 4. **Fix and apply again** until the report is clean. Use `wow_errors` for errors that happen
    later, while the feature is in use.
-5. **Check your work with `wow_eval`** instead of asking "did it work?". Ask the game: is the
-   frame shown, where is it anchored, how big is it, what text does it hold. Then tell the
-   player in one or two sentences what to look at.
-6. **Commit** in the workspace once the player is happy, so the step can be undone.
+5. **Check your work** instead of asking "did it work?":
+   - `wow_inspect` with `what: "frame"` tells you whether a frame is visible, where it is, how
+     big, what it is anchored to and what text it holds. It is read-only and needs no approval.
+   - `wow_screenshot` with `frame` shows you the frame and what is around it. Look for overlap
+     with other parts of the interface; inspection cannot see that.
+   - `wow_eval` for anything else, such as calling one of the module's own handlers.
 
-If `wow_apply` reports that the player has not clicked yet, tell them the button is waiting
-and call it again with `wait_only: true`. Do not ask them to type `/reload`, unless the tool
-says it could not show the button.
+   Then tell the player in one or two sentences what to look at.
+6. **Call `wow_checkpoint`** with a one-line message once the player is happy. If they say
+   "undo that", call `wow_undo`: it takes the last change back and applies the result.
+
+**When a reload is needed.** Only files in `modules/` can be swapped live. A change to
+`Runtime.lua`, the TOC or media is read by the game only when the interface loads, so
+`wow_apply` then shows the player a "Reload now" button and waits for the click. Tell the
+player the button is coming before you call it. If the tool reports that they have not clicked
+yet, say the button is waiting and call it again with `wait_only: true`. Do not ask them to
+type `/reload`, unless the tool says it could not show the button.
+
+**What a screenshot shows.** It is the player's screen at that moment. If a window or their
+bags cover the frame, the picture shows those instead; use `wow_inspect` then. It also shows
+chat and other players' names, so the rule about data below applies to pictures too.
 
 ## Writing a module
 
@@ -88,7 +102,11 @@ end
   `PLAYER_REGEN_ENABLED`.
 - **Secret values.** Some combat-related values are "secret": code may pass them to a widget
   but may not compare them or do arithmetic on them. `issecretvalue(v)` tells you.
-- **Global names.** A frame that needs a global name gets the addon's name as a prefix.
+- **Global names.** Give a module's main frame a global name with the addon's name as a
+  prefix (`self:Frame("Frame", "MyUIClock", UIParent)`), so `wow_inspect` and
+  `wow_screenshot` can find it. Create it through `self:Frame`: the game leaves a global name
+  on the first frame that took it, and the runtime moves the name to the new frame when a
+  module is replaced.
 - **The addon must work without wow-copilot.** A module never calls `WowCopilot`.
 
 ## Rules for `wow_eval`
@@ -118,8 +136,9 @@ player if it looks deliberate.
 - They are playing. Keep messages short and say what to look at on screen.
 - The first tool call after a quiet spell can take up to 30 seconds, because an idle bridge
   only checks for messages now and then. Later calls answer in about a second.
-- Each interface session has a limited number of slots for messages; `wow_status` shows how
-  many are left and a reload gives them all back.
+- Each interface session has a limited number of slots for messages: 1,000 by default, and a
+  tool call uses three or four. `wow_status` shows how many are left, and a reload gives them
+  all back. Do not call tools in a loop to wait for something.
 - If the game stops answering, the player can type `/wcp` in game to reconnect at once.
   `/wcp off` switches the bridge off completely.
 

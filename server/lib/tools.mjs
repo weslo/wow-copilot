@@ -753,25 +753,23 @@ async function wowScreenshot(ctx, args) {
   }
   if (!reply.ok) return `No screenshot: ${reply.error}`;
 
-  // The game has said the file is written; give it a moment to appear in full.
+  // The game has said the file is written; give it a moment to appear in full. The file is
+  // run-length compressed, so its size says nothing: it is complete when it decodes.
   let name = null;
-  let data = null;
-  const deadline = Date.now() + 4000;
-  while (Date.now() < deadline && !data) {
+  let image = null;
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && !image) {
     name = listShots().filter((n) => !before.has(n) && /\.tga$/i.test(n)).sort().pop() || null;
     if (name) {
       try {
-        const bytes = fs.readFileSync(path.join(folder, name));
-        const size = list(reply.physical);
-        if (bytes.length >= 18 + (size[0] || 1) * (size[1] || 1) * 3) data = bytes;
+        image = decodeTga(fs.readFileSync(path.join(folder, name)));
       } catch {
         // still being written
       }
     }
-    if (!data) await new Promise((resolve) => setTimeout(resolve, 100));
+    if (!image) await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  if (!data) return 'The game reported a screenshot, but no new TGA file appeared in its Screenshots folder.';
-  let image = decodeTga(data);
+  if (!image) return 'The game reported a screenshot, but no new TGA file that can be read appeared in its Screenshots folder.';
   // The player's own setting is another format, so this TGA exists only because we asked.
   if (reply.original !== 'tga') fs.rmSync(path.join(folder, name), { force: true });
 

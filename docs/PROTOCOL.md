@@ -61,16 +61,24 @@ For a knock the helper knows nothing about the cursor, so it writes the knock in
 
 ### Timing
 
-| Idle for | The bridge loads a slot every |
-|---|---|
-| Less than 10 s | 0.5 s |
-| Less than 90 s | 2 s |
-| Less than 10 min | 10 s |
-| Longer, or no helper seen yet | 30 s |
+Every load uses up a slot, so the bridge loads often only when a command is likely. After a
+message in either direction the next load comes 1 second later, and each gap is 1.3 times the
+one before, up to a cap:
 
-"Idle" restarts whenever the bridge sends a message or receives a new command. When a tenth
-of the ring is left (at most 100 slots), idle checks stop and only an active conversation
-uses slots. The player can type `/wcp` to make the bridge say hello at once.
+| Quiet for | Longest gap between loads |
+|---|---|
+| Less than 3 min | 5 s |
+| Less than 10 min | 10 s |
+| Longer, or no helper seen yet | 30 s, fixed |
+
+That is 5 loads in the first 10 seconds, 21 in 90 seconds and 81 in 10 minutes. The bridge
+sends these numbers in its hello (`timing`), and the helper walks through the same sequence to
+bound how far the bridge can have got. A conversation of ten changes, each applied and checked,
+used 115 slots in the real game. (Version 0.1 loaded at fixed rates and would have used about
+500.)
+
+When a tenth of the ring is left (at most 100 slots), idle checks stop and only an active
+conversation uses slots. The player can type `/wcp` to make the bridge say hello at once.
 
 ## Out of the game: the log
 
@@ -97,7 +105,8 @@ The JSON body:
 | `d` | The content, below |
 
 - **`hello`**: `why` (`boot`, `knock` or `user`), `bridge` (version), `install`, `ring`,
-  `schedule`, `dormant`, `reserve`, `combat`, `build`. With `why = "boot"` it also carries
+  `timing`, `reserve`, `combat`, `build`, and `up`, the seconds since the interface loaded
+  (the helper uses it to tell which files the game has read). With `why = "boot"` it also carries
   `boot`: the `request` id from `Session.lua`, whether this was a `reload`, the Lua `errors`
   raised while loading, and the `workspaces` with their modules.
 - **`reply`**: `id` and `kind` of the command, `ok`, and the command's own fields.
@@ -112,10 +121,32 @@ The JSON body:
 | `status` | none | `status`: build, session, cursor, slots left, combat, error count, counters, workspaces |
 | `errors` | `since`, `limit` | `errors` (id, kind, msg, stack, locals, count, at, combat), `lastId`, `dropped` |
 | `eval` | `code` | `ok`, `results` (each value described as text), `prints`, `ms`; or `error`, `stack`, `stage` |
+| `load` | `addon`, `files` (each `file` and `code`), `present` (the module files that exist) | Per file: `ok`, `error`, the `modules` it declared. Also `removed`, `runtime`, `workspaces`, and the `errors` raised meanwhile. |
+| `inspect` | `what` (`frame`, `tree`, `api`, `addons`, `cvars`, `focus`, `screen`) and its `name`, `names`, `depth` or `filter` | The answer, as plain values. Nothing is run; names are only looked up. |
+| `screenshot` | `format` (`tga` for one the helper can cut), `frame` | Sent after the client reports the file written: `ok`, `format`, `original` (the player's setting, put back), `physical`, and the frame's `rect`. |
 | `reload` | `reason` | `shown`. The bridge shows a button; only the player's click reloads. |
 
-An `eval` that arrives during combat is held, announced with a `note`, and run when
-`PLAYER_REGEN_ENABLED` fires.
+An `eval`, `load`, `inspect` or `screenshot` that arrives during combat is held, announced with
+a `note`, and run when `PLAYER_REGEN_ENABLED` fires.
+
+### Replacing a module live
+
+`load` hands each file to the workspace addon's own runtime (`Runtime.Load`), which the addon
+registered with the bridge. The runtime compiles the code under the file's real path
+(`@Interface/AddOns/<addon>/modules/Clock.lua`), so errors name the right file and line. It
+takes down the module's earlier version, runs the file, starts the modules it declares, and
+removes modules the file no longer declares. `present` lets it remove modules whose file was
+deleted. A file is sent whole; the game never reads it from disk, so a new module needs no
+reload even though the client cannot load a file that did not exist at login.
+
+### Screenshots
+
+The game writes the picture itself, into its `Screenshots` folder. For a picture the helper
+can cut, the bridge sets `screenshotFormat` to `tga` for one shot and restores the player's
+setting when the client reports the file, or at the next load if the session ended in between.
+A frame's place in the picture is its `GetScaledRect()` times the picture's height over 768.
+The helper cuts that box out, writes a PNG to its own folder, and deletes the TGA when the
+player's own format is something else, so the file can only be its own.
 
 ## Files the helper writes for the bridge
 

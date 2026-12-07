@@ -113,7 +113,8 @@ local function newFrame(kind, name, parent, isRegion)
         children = {}, regions = {}, points = {},
     }, frameMeta)
     mock.frames[#mock.frames + 1] = frame
-    if type(name) == "string" then _G[name] = frame end
+    -- Like the client: a global name stays with the first frame that took it.
+    if type(name) == "string" and _G[name] == nil then _G[name] = frame end
     if parent then
         local list = isRegion and parent.regions or parent.children
         list[#list + 1] = frame

@@ -254,7 +254,7 @@ test('an untouched runtime is brought up to date and a changed one is left alone
   fs.writeFileSync(runtime, old.replace(/\n/g, '\r\n'));
   fs.writeFileSync(path.join(root, 'wow-copilot.json'), JSON.stringify({ v: 1, addon: 'My-UI' }));
   found = workspace.findWorkspace(root);
-  assert.deepEqual(workspace.upgradeRuntime(TEMPLATE, history, found, 16001), { status: 'updated', from: '1', version: '2' });
+  assert.deepEqual(workspace.upgradeRuntime(TEMPLATE, history, found, 16001), { status: 'updated', from: '1', version: '3' });
   assert.match(fs.readFileSync(runtime, 'utf8'), /SLASH_MY_UI1 = "\/mine"/, 'the slash command survives');
   found = workspace.findWorkspace(root);
   assert.equal(workspace.upgradeRuntime(TEMPLATE, history, found, 16001).status, 'current');

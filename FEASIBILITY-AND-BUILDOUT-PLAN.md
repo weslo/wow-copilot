@@ -3,8 +3,9 @@
 - **Date:** 2026-12-04, decisions and Phase 0 results added 2026-12-06
 - **Target:** World of Warcraft: Forever, live build 1.60.1.71309 (interface 16001), Windows 11
 - **Status:** Phase 0 is done. What the client allows, and the lanes chosen from it, are in
-  [docs/CAPABILITIES-forever-71309.md](docs/CAPABILITIES-forever-71309.md). Phase 1 is done:
-  a clock was added to the running game from Claude Code on 2026-12-06. Next is Phase 2.
+  [docs/CAPABILITIES-forever-71309.md](docs/CAPABILITIES-forever-71309.md). Phases 1 and 2
+  are done: on 2026-12-06 a clock was added to the running game, then changed ten times in a
+  row with no reload, each change checked from the game. Next is Phase 3.
 
 Names: the repo and Claude Code plugin are `wow-copilot`; the in-game bridge addon is
 `WowCopilot`, with helper slots `WowCopilot_Slot_NNNN`.
@@ -372,7 +373,7 @@ Sizes are rough estimates in working sessions with you testing in game.
 - **Not yet done:** loading the repository as a plugin in a fresh Claude Code session, which
   is how a user would meet it, and anything with the game in the background.
 
-### Phase 2: the live loop (3 to 5 sessions)
+### Phase 2: the live loop (done 2026-12-06)
 
 - Slot polling on a timer that backs off when idle (E3 found no signal) and module hot-swap
   with correct file and line numbers in errors.
@@ -381,6 +382,28 @@ Sizes are rough estimates in working sessions with you testing in game.
 - Hooks: lint on edit, "apply pending" tracking. Git checkpoints and undo.
 - **Exit:** ten consecutive interface tweaks with no typed `/reload`, each verified by Claude
   from a screenshot or inspection.
+- **Built:** `wow_apply` swaps module files into the running game through a slot (the addon's
+  runtime, version 3, takes the old version down and reports errors under the real file
+  name); `wow_inspect` with seven read-only presets; `wow_screenshot`, cut to a frame;
+  `wow_checkpoint` and `wow_undo`; change tracking, shown by `wow_status`; a lint-on-edit hook.
+- **In the real game:** the exit is met. Ten changes to the clock, one after another, each
+  applied in about a second with no reload and no action by the player: a backing, a fitted
+  width and new position, edge lines, a tooltip, a click to switch to realm time, a colour per
+  mode, shift-drag with a saved position, right-click to reset, a hover fade, and tooltip
+  hints. Three were checked from screenshots, the rest by inspection or by running the
+  module's own handlers. The session used 115 of 1,000 slots.
+- **What the test found and fixed:**
+  - The slot ring would not have lasted. Live applies no longer reset it, and the first
+    timing loaded two slots a second while a conversation was active. The bridge now backs
+    off geometrically after each message, which uses about a third as many.
+  - A global frame name stayed on the old, hidden frame after a swap, so inspection looked at
+    the wrong one. The runtime now moves the name.
+  - Real TGA screenshots are compressed; the helper's size check rejected them.
+  - A screenshot shows what is on the player's screen. One of the ten showed their bags over
+    the clock, so inspection is the dependable check and the picture the extra one.
+- **Not done:** the "apply pending" hook. Change tracking made it unnecessary: `wow_status`
+  and `wow_apply` work out what the game lacks. Still open from Phase 1: a fresh Claude Code
+  session with the plugin loaded, and the game in the background.
 
 ### Phase 3: game knowledge (2 to 3 sessions)
 

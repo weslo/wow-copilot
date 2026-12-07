@@ -3,8 +3,8 @@
 - **Date:** 2026-12-04, decisions and Phase 0 results added 2026-12-06
 - **Target:** World of Warcraft: Forever, live build 1.60.1.71309 (interface 16001), Windows 11
 - **Status:** Phase 0 is done. What the client allows, and the lanes chosen from it, are in
-  [docs/CAPABILITIES-forever-71309.md](docs/CAPABILITIES-forever-71309.md). Phase 1 is built
-  and passes its offline tests; its test in the real game is under way.
+  [docs/CAPABILITIES-forever-71309.md](docs/CAPABILITIES-forever-71309.md). Phase 1 is done:
+  a clock was added to the running game from Claude Code on 2026-12-06. Next is Phase 2.
 
 Names: the repo and Claude Code plugin are `wow-copilot`; the in-game bridge addon is
 `WowCopilot`, with helper slots `WowCopilot_Slot_NNNN`.
@@ -188,7 +188,7 @@ in [docs/CAPABILITIES-forever-71309.md](docs/CAPABILITIES-forever-71309.md).
 | ID | Question | Expected, then found | Why it matters |
 |---|---|---|---|
 | E1 | On `/reload`, are new files and TOC edits picked up? Are new addon folders, or do those need a restart? | Expected: files and TOC yes, folders disputed. **Found: all yes, no restart.** | Decides whether adding a module ever needs a restart, and how the slot ring is installed. |
-| E2 | Does a slot's file content written after login execute on `LoadAddOn`? In combat? What happens with an empty or missing file? | Expected: yes. **Found: yes; an empty or missing file runs nothing and raises no error. Combat not tested.** | Confirms Loop B on 71309. |
+| E2 | Does a slot's file content written after login execute on `LoadAddOn`? In combat? What happens with an empty or missing file? | Expected: yes. **Found: yes, in combat too (seen in Phase 1); an empty or missing file runs nothing and raises no error.** | Confirms Loop B on 71309. |
 | E3 | Does any "something is waiting" signal work: `PlaySoundFile` return value, `C_UIFileAsset`, or the size of a rewritten texture? | Expected: probably not. **Found: no repeatable signal.** | Decides ring size and idle latency. |
 | E4 | Log lane: real buffer size, does an error-priority message flush without padding, does it work in the background? | Expected: works with padding. **Found: works; flushes at 48 KiB, error priority does not flush. Background not confirmed.** | Decides disk cost and latency of every reply. |
 | E5 | `Screenshot()` from a timer: latency, hitch, best format setting, can a frame be cropped from its reported screen position? | Expected: works. **Found: works; 160 ms, 0.6 MB as JPEG, position exact.** | Decides whether Claude can see its work without OS capture. |
@@ -337,7 +337,7 @@ Sizes are rough estimates in working sessions with you testing in game.
   the player. The restart turned out not to be needed. Still open, to be checked in Phase 1:
   loading a slot in combat, and both lanes with the game in the background.
 
-### Phase 1: walking skeleton (2 to 4 sessions)
+### Phase 1: walking skeleton (done 2026-12-06)
 
 - Plugin repo scaffold, loadable from a local clone.
 - Bridge addon: error capture, boot report, saved outbox, slot receiver, log sender. Its
@@ -359,6 +359,18 @@ Sizes are rough estimates in working sessions with you testing in game.
   - Messages use the bridge's own JSON encoder, which also runs in the offline tests, and
     are hex-encoded as in the probe. Switching to the client's encoder and Base64 would
     halve the size of large replies; left for Phase 2.
+- **In the real game, 2026-12-06:** the exit is met, driving the helper from a terminal.
+  - After one typed `/reload` the bridge reported in by itself, and `wow_status` answered in
+    2 seconds.
+  - A clock module was written, applied with one click on the bridge's button, and reported
+    as enabled 12 seconds after the tool was called. Its position, text and colour were then
+    read back from the game.
+  - A Lua error raised on purpose came back with its line, stack and the variables of the
+    failing function.
+  - An inspection sent during a fight was held, and ran when combat ended.
+  - Slots load during combat: 42 of 42 ran. That closes one of Phase 0's two open questions.
+- **Not yet done:** loading the repository as a plugin in a fresh Claude Code session, which
+  is how a user would meet it, and anything with the game in the background.
 
 ### Phase 2: the live loop (3 to 5 sessions)
 

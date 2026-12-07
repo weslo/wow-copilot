@@ -21,7 +21,7 @@ machine is enough to choose a design, not enough to promise numbers.
 | # | Question | Result | Answer |
 |---|---|---|---|
 | E1 | Does a reload pick up new files, TOC edits and new addon folders? | **Yes, all of them** | No restart is needed for anything. New folders are also found on login from the character list. |
-| E2 | Does code written into a slot after login run when the slot is loaded? | **Yes** | About 5 ms per load, tested up to 2 MiB. Not tested in combat. |
+| E2 | Does code written into a slot after login run when the slot is loaded? | **Yes** | About 5 ms per load, tested up to 2 MiB. Works in combat too (seen in Phase 1). |
 | E3 | Can the game notice, without loading a slot, that something is waiting? | **No** | The game's view of a file is fixed the first time it uses it. The addon has to poll on a timer. |
 | E4 | Does the log file work as the reply channel? | **Yes, with filler** | Nothing reaches the disk until 48 KiB has built up. With filler, a reply arrives in about 30 ms. Not confirmed with the game in the background. |
 | E5 | Can the addon take screenshots by itself? | **Yes** | 0.6 MB JPEG in 160 ms, from a timer. A frame's position in the image can be computed exactly. |
@@ -75,8 +75,9 @@ What the client reads when:
   for hours, and were all present at the next login. The claim that Forever needs a full
   restart for new addon folders does not hold on this build.
 
-Not tested: loading a slot during combat. The optional fight was skipped. Load-on-demand
-addons commonly load in combat on this engine, so it is expected to work.
+Loading a slot during combat was not part of the probe run, because the optional fight was
+skipped. It works: in the first Phase 1 sessions in the real game, on 2026-12-06, the bridge
+loaded 42 slots while the player was in combat and all 42 ran.
 
 ## Noticing that something is waiting (E3)
 
@@ -241,10 +242,12 @@ Consequences for the design:
 
 ## Still open
 
-Carried into Phase 1, where the bridge can check each one in normal use.
+Carried into Phase 1, where the bridge can check each one in normal use. Loading a slot
+during combat was on this list and is settled (see "Into the game" above).
 
-- Loading a slot during combat.
-- Timers and the log lane with the game in the background.
+- Timers and the log lane with the game in the background. The bridge now counts slot loads
+  made at the background frame rate, and `wow_status` shows the count; it was still zero
+  after the first sessions.
 - Reload time without the ring, to know what 1,000 slots add.
 - Whether releasing a texture or sound makes the client read its file again, which would give a
   repeatable signal after all. Worth an hour, not more.

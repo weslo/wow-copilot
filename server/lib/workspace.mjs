@@ -52,6 +52,7 @@ export function scaffold(templateDir, root, { addon, title, interfaceVersion, sl
       let name = entry.name.replace(/__ADDON__/g, addon);
       if (name === '_gitignore') name = '.gitignore';
       if (name === '_luacheckrc') name = '.luacheckrc';
+      if (name === '_gitattributes') name = '.gitattributes';
       const source = path.join(from, entry.name);
       const target = path.join(to, name);
       if (entry.isDirectory()) {

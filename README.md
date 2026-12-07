@@ -38,19 +38,20 @@ your Claude Code session, like any file it reads.
 - Optional: [luacheck](https://github.com/lunarmodules/luacheck), which catches Lua mistakes
   before a reload.
 
-## Installing from a local clone
+## Installing
 
-Start Claude Code with the plugin loaded for one session:
+The repository is its own plugin marketplace. Add it and install the plugin from it:
+
+```
+claude plugin marketplace add weslo/wow-copilot
+claude plugin install wow-copilot@wow-copilot
+```
+
+Or, from a clone, start Claude Code with the plugin loaded for one session. This is the way to
+work on wow-copilot itself:
 
 ```
 claude --plugin-dir /path/to/wow-copilot
-```
-
-Or add the clone as a marketplace and install from it:
-
-```
-claude plugin marketplace add /path/to/wow-copilot
-claude plugin install wow-copilot@wow-copilot
 ```
 
 Then, in Claude Code, ask it to set up wow-copilot (or run `/wow-copilot:setup`). Setup:

@@ -102,7 +102,8 @@ that is possible. Do not build a weaker imitation and hope.
 | A boss mod with its own timers or warnings from combat events | The combat log is closed to addon logic. What Blizzard's own encounter warnings expose can be restyled; check `doc` for what exists. |
 | A damage meter that counts for itself | Not possible. The built-in meter's data can be shown differently. |
 | Unit frames or nameplates that react to health, auras or casts with their own logic | Displaying the values works; many of them are "secret", which means code may pass them to a widget but not compare them or calculate with them. `doc` marks them. |
-| Anything that acts for the player: casting, targeting, moving, accepting, buying, replying | Never. This tool does not automate play, and `wow_eval` refuses it. |
+| Anything that plays for the player: casting, targeting, moving, deciding what to do next | Never. This tool does not automate play, and `wow_eval` refuses it. |
+| A chore tied to something the player does, such as selling grey items when they open a merchant | Possible as a module, because the player sets it off. Say exactly what it will do before you build it, and never do such a thing yourself through `wow_eval`. |
 | Reading files, reaching the internet, or talking to other programs from inside an addon | Addons cannot. The helper outside the game can read files for you; nothing reaches the game except through the tools. |
 
 Everything that is display and convenience is open: bags, maps, quests, professions, chat,

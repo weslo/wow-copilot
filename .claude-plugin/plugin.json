@@ -1,6 +1,6 @@
 {
   "name": "wow-copilot",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Build your World of Warcraft: Forever interface by talking to Claude Code. It writes the addon, applies it to the running game and reads back Lua errors, through local files only.",
   "author": { "name": "Wes Rockholz" },
   "license": "MIT",

@@ -253,15 +253,26 @@ Seen in the real game during Phases 1 and 2, on 2026-12-06.
   to the new version of a module.
 - **Slot use.** Ten changes, each applied and checked, used 115 slots in four minutes with
   the bridge's timing as of version 0.2.
+- **The client ships its own API documentation.** `APIDocumentation_LoadUI()` loads it:
+  6,624 functions, 1,816 events, 1,759 tables and 410 systems on this build, for about 34 MB
+  and a third of a second. Entries carry the engine's restrictions as plain fields, such as
+  `SecretArguments` and `SecretWhenAurasRestricted`.
+- **Templates can be checked before use.** `C_XMLUtil.GetTemplateInfo(name)` says whether a
+  frame template exists, without creating anything.
+- **A project's root `.mcp.json` is Claude Code's, not the plugin's.** With the repository
+  opened as a project, Claude Code tried to start the plugin's server from that file, where
+  the plugin's path variable does not exist. The server is now named in the plugin manifest.
 
 ## Still open
 
 Carried into Phase 1, where the bridge can check each one in normal use. Loading a slot
 during combat was on this list and is settled (see "Into the game" above).
 
-- Timers and the log lane with the game in the background. The bridge now counts slot loads
-  made at the background frame rate, and `wow_status` shows the count; it was still zero
-  after the first sessions.
+- The log lane with the game in the background. Slots do load there: by 2026-12-07 the bridge
+  had loaded 25 slots while the frame rate sat at the background limit (30, with the limit
+  switched on), and all 25 ran. That is a frame-rate guess, since an addon cannot ask whether
+  the window has focus. Whether a reply reaches the disk as fast from the background has not
+  been watched directly.
 - Reload time without the ring, to know what 1,000 slots add.
 - Whether releasing a texture or sound makes the client read its file again, which would give a
   repeatable signal after all. Worth an hour, not more.

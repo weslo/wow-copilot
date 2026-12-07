@@ -1,0 +1,6 @@
+# Editor and system files
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
+.idea/

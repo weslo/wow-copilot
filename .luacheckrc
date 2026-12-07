@@ -2,7 +2,22 @@
 -- 5.2+ syntax such as "//" or "goto". tests/ runs the code in real Lua 5.1.
 std = "lua51"
 max_line_length = 140
-exclude_files = { ".venv/", "probe/results/", "node_modules/" }
+-- templates/ holds Lua with {{PLACEHOLDERS}}; tests/ holds stand-ins for the game client.
+exclude_files = { ".venv/", "probe/results/", "node_modules/", "templates/", "tests/" }
+
+files["addon/"] = {
+    ignore = { "212/self" },
+    globals = {
+        "WowCopilot", "WowCopilotDB", "WowCopilotJson", "WowCopilotConfig", "WowCopilotSession",
+        "WowCopilot_Receive", "SLASH_WOWCOPILOT1", "SLASH_WOWCOPILOT2", "SlashCmdList",
+    },
+    read_globals = {
+        "C_AddOns", "C_CVar", "C_Log", "C_Timer", "C_UI", "CreateFrame", "GetBuildInfo", "GetCVar",
+        "GetFramerate", "GetLocale", "GetTime", "InCombatLockdown", "LoadAddOn", "ReloadUI", "UIParent",
+        "debuglocals", "debugprofilestop", "debugstack", "geterrorhandler", "issecretvalue",
+        "seterrorhandler", "time",
+    },
+}
 
 files["probe/addon/"] = {
     ignore = { "212/self" },

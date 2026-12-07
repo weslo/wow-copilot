@@ -1,0 +1,13 @@
+## Interface: {{INTERFACE}}
+## Title: {{TITLE}}
+## Notes: My interface, built with wow-copilot. Type /{{SLASH}} to list its modules.
+## Version: 0.1.0
+## SavedVariables: {{DB}}
+## OptionalDeps: WowCopilot
+
+Runtime.lua
+
+# One file per feature. wow-copilot keeps the list between the two marker lines in step with
+# the modules folder, so do not edit between them by hand.
+# wow-copilot:modules:begin
+# wow-copilot:modules:end

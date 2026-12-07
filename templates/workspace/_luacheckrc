@@ -1,0 +1,17 @@
+-- luacheck settings for this addon. `luacheck {{ADDON}}` checks every file.
+std = "lua51"
+max_line_length = 140
+ignore = { "212/self", "211/ADDON", "213" }
+globals = { "{{DB}}", "SlashCmdList", "SLASH_{{SLASHKEY}}1" }
+read_globals = {
+    -- wow-copilot's bridge, when installed. Modules never call it.
+    "WowCopilot",
+    -- Lua additions and the frame API of the game client. Add names here as modules use them.
+    "CreateFrame", "UIParent", "WorldFrame", "Minimap", "MinimapCluster", "GameTooltip", "C_Timer",
+    "hooksecurefunc", "geterrorhandler", "date", "time", "GetTime", "format", "wipe", "tinsert", "tremove",
+    "strsplit", "strtrim", "InCombatLockdown", "GetBuildInfo", "GetLocale", "PlaySound", "SOUNDKIT",
+    "UnitName", "UnitClass", "UnitLevel", "UnitExists", "GetRealmName", "GetMoney", "GetCoinTextureString",
+    "C_AddOns", "C_CVar", "C_Container", "C_Item", "C_Map", "C_Spell", "C_UnitAuras", "C_QuestLog",
+    "Settings", "Enum", "issecretvalue", "GameFontNormal", "GameFontHighlight", "GameFontNormalSmall",
+    "GameFontHighlightSmall", "GameFontNormalLarge", "STANDARD_TEXT_FONT", "DEFAULT_CHAT_FRAME",
+}

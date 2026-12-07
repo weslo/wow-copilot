@@ -3,7 +3,8 @@
 - **Date:** 2026-12-04, decisions and Phase 0 results added 2026-12-06
 - **Target:** World of Warcraft: Forever, live build 1.60.1.71309 (interface 16001), Windows 11
 - **Status:** Phase 0 is done. What the client allows, and the lanes chosen from it, are in
-  [docs/CAPABILITIES-forever-71309.md](docs/CAPABILITIES-forever-71309.md). Next is Phase 1.
+  [docs/CAPABILITIES-forever-71309.md](docs/CAPABILITIES-forever-71309.md). Phase 1 is built
+  and passes its offline tests; its test in the real game is under way.
 
 Names: the repo and Claude Code plugin are `wow-copilot`; the in-game bridge addon is
 `WowCopilot`, with helper slots `WowCopilot_Slot_NNNN`.
@@ -346,6 +347,18 @@ Sizes are rough estimates in working sessions with you testing in game.
 - First version of the build skill.
 - **Exit:** from a fresh clone, "add a clock under my minimap" works end to end, and Lua
   errors reach Claude without you copying anything.
+- **Built 2026-12-06:** the bridge addon (`addon/WowCopilot`), the helper with eight tools
+  (`server/`), the workspace template with its module runtime, four skills, the plugin
+  manifest, and [docs/PROTOCOL.md](docs/PROTOCOL.md). Differences from the sketch in section 5:
+  - The helper is plain JavaScript with no build step and no dependencies, not bundled
+    TypeScript. It runs straight from the plugin folder.
+  - Setup, link and doctor are tools with short skills in front of them, not command files.
+  - Settings live in a per-user folder (`%LOCALAPPDATA%\wow-copilot` on Windows) instead of
+    the plugin's `userConfig`, so the terminal entry point and the MCP server share them.
+  - The reload button, planned for Phase 2, is already in: `wow_apply` needs it.
+  - Messages use the bridge's own JSON encoder, which also runs in the offline tests, and
+    are hex-encoded as in the probe. Switching to the client's encoder and Base64 would
+    halve the size of large replies; left for Phase 2.
 
 ### Phase 2: the live loop (3 to 5 sessions)
 

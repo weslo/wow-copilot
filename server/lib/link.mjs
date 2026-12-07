@@ -96,18 +96,22 @@ export class Link {
 
   /** Reads what the game has logged since the last call. */
   catchUp(now = Date.now()) {
-    const { lines, reset } = this.tail.poll(now);
-    if (reset) {
-      // The game was started again: everything known about the old session is gone.
-      this.frames = new FrameAssembler();
-      this.last = null;
-      this.hello = null;
-      this.written.clear();
-    }
-    for (const line of lines) {
-      if (!line.includes('WCP2 ')) continue;
-      const message = this.frames.push(line, now);
-      if (message) this.onMessage(message);
+    // One read takes at most 16 MiB, so a long log needs several.
+    for (let round = 0; round < 256; round++) {
+      const { lines, reset } = this.tail.poll(now);
+      if (reset) {
+        // The game was started again: everything known about the old session is gone.
+        this.frames = new FrameAssembler();
+        this.last = null;
+        this.hello = null;
+        this.written.clear();
+      }
+      for (const line of lines) {
+        if (!line.includes('WCP2 ')) continue;
+        const message = this.frames.push(line, now);
+        if (message) this.onMessage(message);
+      }
+      if (lines.length === 0 && !reset) break;
     }
   }
 
@@ -285,11 +289,18 @@ export class Link {
   /** Waits for the boot report of a reload this helper asked for. Returns the hello, or null. */
   async waitForBoot(requestId, timeoutMs) {
     const deadline = Date.now() + timeoutMs;
+    let touched = Date.now();
     for (;;) {
       this.catchUp();
       const hello = this.hello;
       if (hello && hello.why === 'boot' && hello.boot && hello.boot.request === requestId) return hello;
       if (Date.now() > deadline) return null;
+      // The bridge only reports a load when the helper was in use in the last 15 minutes.
+      // While we wait, keep saying that it is.
+      if (Date.now() - touched > 300000 / this.scale) {
+        touched = Date.now();
+        this.touchSession(requestId);
+      }
       await sleep(100);
     }
   }

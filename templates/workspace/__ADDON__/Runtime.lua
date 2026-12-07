@@ -43,7 +43,9 @@ local function declaringFile()
         if path then
             path = path:gsub("\\", "/")
             local at = path:lower():find(PREFIX:lower(), 1, true)
-            local file = at and path:sub(at + #PREFIX) or nil
+            -- The name ends where the client's own punctuation begins, whichever form it uses:
+            -- [path]:line, path:line or [string "@path"]:line.
+            local file = at and path:sub(at + #PREFIX):match('^[^"%]:]+') or nil
             if file and file:lower() ~= "runtime.lua" then return file end
         end
     end

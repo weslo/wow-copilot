@@ -5,7 +5,8 @@
 - **Status:** Phase 0 is done. What the client allows, and the lanes chosen from it, are in
   [docs/CAPABILITIES-forever-71309.md](docs/CAPABILITIES-forever-71309.md). Phases 1 and 2
   are done: on 2026-12-06 a clock was added to the running game, then changed ten times in a
-  row with no reload, each change checked from the game. Next is Phase 3.
+  row with no reload, each change checked from the game. Phase 3 has started: its first
+  findings are recorded under the phase, and no code is written yet.
 
 Names: the repo and Claude Code plugin are `wow-copilot`; the in-game bridge addon is
 `WowCopilot`, with helper slots `WowCopilot_Slot_NNNN`.
@@ -417,6 +418,30 @@ Sizes are rough estimates in working sessions with you testing in game.
 - Declare or recommend the existing API skill suite instead of duplicating it.
 - **Exit:** Claude builds a module that uses another installed addon's data, and correctly
   refuses or redirects a request the engine does not allow.
+- **Started 2026-12-06, stopped before any code was written.** What was found out first:
+  - **In-game API documentation.** `APIDocumentation_LoadUI()` loads it on this client:
+    6,624 functions, 1,816 events, 1,759 tables and 410 systems. It costs about 34 MB of
+    memory and a third of a second, once, until the next reload. A function's plain name is
+    its system's `Namespace`, a dot, and its `Name`; `GetFullName()` returns a coloured link
+    instead. An event has `LiteralName` and `Payload`; an enumeration has `Fields` with
+    `EnumValue`. Restrictions are plain fields on the entry, such as `SecretArguments` and
+    `SecretWhenAurasRestricted`, so they can be passed on without a list of names.
+  - **Source mirror.** Gethe/wow-ui-source, branch `forever`, is at 1.60.1 (71309): commit
+    `e52e9b10ac` of 2026-12-05. The whole repository is 87 MB packed.
+  - **Other addons' data** that a module could read in the running game: per-character
+    professions and known recipes, a count of caught Lua problems, recorded flight
+    durations, a small public API, and flight nodes and paths, each kept by one of the
+    installed addons in a plain global table.
+  - **API skill suite** to recommend instead of duplicating: JBurlison/WoWAddonAPIAgents (MIT).
+  - **Web sources.** Blizzard's support site and several news sites refuse scripted fetches,
+    and tradeskillmaster.com forbids AI agents and scripts. warcraft.wiki.gg serves raw wiki
+    text through its API.
+- **Planned shape:** a `doc` question for `wow_inspect` (the in-game documentation);
+  `wow_source` (fetch, search and read the mirror, kept in the helper's folder); `wow_addons`
+  (what is installed, from disk); `wow_savedvars` (another addon's saved data, parsed); and a
+  `knowledge` skill that says where to look things up and in which order.
+- **Waiting on two decisions:** whether to download the source mirror, and which test module
+  to build on another addon's data.
 
 ### Phase 4: safety hardening (2 sessions; principles applied from Phase 1)
 

@@ -1,0 +1,13 @@
+## Interface: 16001
+## Title: wow-copilot capability probe
+## Notes: Temporary. Tests what the game client allows for the wow-copilot tool. Safe to delete.
+## Author: wow-copilot
+## Version: 0.1.0
+## Category: wow-copilot probe
+## Group: WowCopilotProbe
+## SavedVariables: WowCopilotProbeDB
+## X-WowCopilot-Probe: 1
+
+Config.lua
+Json.lua
+Probe.lua

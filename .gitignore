@@ -1,0 +1,8 @@
+# Raw probe output: timings, file names and screenshots' details from one machine.
+probe/results/
+
+# Local tooling
+.venv/
+node_modules/
+__pycache__/
+*.wcptmp

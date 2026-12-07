@@ -122,7 +122,7 @@ The JSON body:
 | `errors` | `since`, `limit` | `errors` (id, kind, msg, stack, locals, count, at, combat), `lastId`, `dropped` |
 | `eval` | `code` | `ok`, `results` (each value described as text), `prints`, `ms`; or `error`, `stack`, `stage` |
 | `load` | `addon`, `files` (each `file` and `code`), `present` (the module files that exist) | Per file: `ok`, `error`, the `modules` it declared. Also `removed`, `runtime`, `workspaces`, and the `errors` raised meanwhile. |
-| `inspect` | `what` (`frame`, `tree`, `api`, `addons`, `cvars`, `focus`, `screen`) and its `name`, `names`, `depth` or `filter` | The answer, as plain values. Nothing is run; names are only looked up. |
+| `inspect` | `what` (`frame`, `tree`, `api`, `doc`, `addons`, `cvars`, `focus`, `screen`) and its `name`, `names`, `search`, `depth` or `filter` | The answer, as plain values. Nothing is run; names are only looked up. `doc` loads the client's own API documentation on first use. |
 | `screenshot` | `format` (`tga` for one the helper can cut), `frame` | Sent after the client reports the file written: `ok`, `format`, `original` (the player's setting, put back), `physical`, and the frame's `rect`. |
 | `reload` | `reason` | `shown`. The bridge shows a button; only the player's click reloads. |
 

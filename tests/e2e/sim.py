@@ -401,6 +401,27 @@ def main():
         expect("inspect screen", tool("inspect", what="screen"), "640 x 360 pixels")
         expect("inspect addons", tool("inspect", what="addons"), "TestUI", "WowCopilot", "300 of them wow-copilot slots")
         expect("inspect something missing", tool("inspect", what="frame", name="NoSuchFrame"), "there is nothing called NoSuchFrame")
+        out = tool("inspect", what="doc", search="container",
+                   names=["C_Container.GetContainerNumSlots", "SetAbbreviateNumberData", "UNIT_AURA", "Enum.ItemQuality", "C_Container", "NoSuchFunction"])
+        expect("the client's own documentation", out,
+               "C_Container.GetContainerNumSlots(containerIndex: BagIndex) -> numSlots: number",
+               "SetAbbreviateNumberData(data: table<NumberAbbrevData>?)", "marked: SecretArguments=NotAllowed",
+               "UNIT_AURA (event): unitTarget: UnitTokenVariant, updateInfo: UnitAuraUpdateInfo?", "marked: SecretWhenAurasRestricted=true",
+               "ItemQuality (enumeration): Poor = 0, Common = 1", "C_Container (system)", "1 functions: C_Container.GetContainerNumSlots",
+               "1 events: BAG_UPDATE", "NoSuchFunction: not in the documentation", '2 documented name(s) contain "container"')
+
+        # --- What is installed, and what it saved (read from disk) ----------------------
+        out = tool("addons")
+        expect("installed addons", out, "2 addons in", "TestUI", '("Test UI")', "saves data", "WowCopilot")
+        check("slots are not listed as addons", "WowCopilot_Slot_" not in out)
+        out = tool("addons", name=ADDON)
+        expect("one addon", out, "Manifest: TestUI.toc, interface 16001", "Works with: WowCopilot", "Saved per account, as globals: TestUIDB",
+               "saved file (account)", "Runtime.lua, modules/Broken.lua, modules/Clock.lua")
+        out = tool("savedvars", addon="WowCopilot")
+        expect("saved data", out, "WowCopilotDB = {", "enabled = true", "stats = { -- table with", "errors = { -- list of")
+        out = tool("savedvars", addon="WowCopilot", variable="WowCopilotDB", path="errors.1")
+        expect("a place in saved data", out, "WowCopilotDB.errors.1 = {", 'kind = "error"', "Broken.lua:6")
+        expect("a place that is not there", tool("savedvars", addon="WowCopilot", variable="WowCopilotDB", path="no.such"), "There is nothing at")
 
         out = tool("screenshot", frame="TestUIClock")
         expect("screenshot of a frame", out, "Screenshot of TestUIClock", "153 x 93 pixels", "[picture attached: image/png")

@@ -19,7 +19,8 @@ says nothing is set up, use the `setup` skill first.
    which modules the addon already has.
 2. **Check the request against what the game allows.** This client runs the Midnight engine,
    which restricts addons on purpose. Say so at the start when a request falls in the lower
-   rows, and offer the nearest thing that is possible.
+   rows, and offer the nearest thing that is possible. The `knowledge` skill has the longer
+   version of this table and how to answer each case.
 
    | Kind of feature | On Forever |
    |---|---|
@@ -93,10 +94,11 @@ end
 
 - **Build everything inside `OnEnable`.** The runtime removes what the module created when it
   is switched off, so an `OnDisable` is rarely needed.
-- **Do not guess at the API.** This client is not Retail and not Classic Era. Before using a
-  function you are not sure of, ask the game: `wow_eval` with
-  `type(C_Container and C_Container.GetContainerNumSlots)`. Use the `wow-api-*` skills when they
-  are installed.
+- **Do not write the API from memory.** This client is not Retail and not Classic Era. The
+  `knowledge` skill says where to look, in order: the game itself (`wow_inspect` with
+  `what: "api"` or `"doc"`), Blizzard's own source (`wow_source`), the API skills, other
+  installed addons, then the web. Use it before relying on a function, a Blizzard frame or
+  another addon's data.
 - **Protected frames.** Blizzard's secure frames (action buttons, unit frames) cannot be
   moved, shown, hidden or re-parented during combat. Check `InCombatLockdown()` and wait for
   `PLAYER_REGEN_ENABLED`.

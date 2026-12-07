@@ -11,7 +11,10 @@ import { acquireLock } from '../../server/lib/home.mjs';
 import * as im from '../../server/lib/image.mjs';
 import { Link, LinkError, estimatePolls, pollInterval } from '../../server/lib/link.mjs';
 import { checkSideEffects } from '../../server/lib/sidefx.mjs';
+import * as installed from '../../server/lib/installed.mjs';
+import * as source from '../../server/lib/source.mjs';
 import * as sync from '../../server/lib/sync.mjs';
+import { TOOLS } from '../../server/lib/tools.mjs';
 import { adler32 } from '../../server/lib/wire.mjs';
 import * as workspace from '../../server/lib/workspace.mjs';
 
@@ -372,9 +375,12 @@ test('the MCP server answers the handshake and runs a tool', async () => {
     assert.equal(init.result.serverInfo.name, 'wow-copilot');
     server.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
     const tools = await call(2, 'tools/list');
-    assert.deepEqual(tools.result.tools.map((t) => t.name).sort(),
-      ['wow_apply', 'wow_checkpoint', 'wow_doctor', 'wow_errors', 'wow_eval', 'wow_inspect', 'wow_link', 'wow_reload', 'wow_screenshot', 'wow_setup', 'wow_status',
-        'wow_undo']);
+    const names = tools.result.tools.map((t) => t.name);
+    assert.deepEqual(names, TOOLS.map((t) => t.name), 'the server offers every tool the helper defines');
+    for (const expected of ['wow_status', 'wow_apply', 'wow_inspect', 'wow_screenshot', 'wow_errors', 'wow_eval', 'wow_source', 'wow_addons', 'wow_savedvars']) {
+      assert.ok(names.includes(expected), expected);
+    }
+    for (const name of names) assert.match(name, /^wow_[a-z]+$/);
     for (const tool of tools.result.tools) assert.equal(tool.inputSchema.type, 'object');
     const status = await call(3, 'tools/call', { name: 'wow_status', arguments: {} });
     assert.match(status.result.content[0].text, /not set up/);
@@ -385,4 +391,90 @@ test('the MCP server answers the handshake and runs a tool', async () => {
   } finally {
     server.stdin.end();
   }
+});
+
+const hasGit = spawnSync('git', ['--version']).status === 0;
+
+test('the interface source is fetched, updated, searched and read', { skip: !hasGit }, () => {
+  // A stand-in for the public mirror: a local repository with a "forever" branch.
+  const remote = temp('wcp-mirror-');
+  const run = (...args) => {
+    const done = spawnSync('git', args, { cwd: remote, encoding: 'utf8' });
+    assert.equal(done.status, 0, done.stderr);
+  };
+  const minimap = path.join(remote, 'Interface', 'AddOns', 'Blizzard_Minimap');
+  run('init', '-q', '-b', 'forever');
+  run('config', 'user.email', 'test@example.invalid');
+  run('config', 'user.name', 'Test');
+  fs.mkdirSync(minimap, { recursive: true });
+  fs.writeFileSync(path.join(minimap, 'Minimap.lua'), ['function Minimap_OnLoad(self)', '  self:RegisterEvent("PLAYER_ENTERING_WORLD")', 'end', ''].join('\n'));
+  fs.writeFileSync(path.join(minimap, 'Minimap.xml'), '<Ui><Frame name="MinimapCluster"/></Ui>');
+  fs.writeFileSync(path.join(minimap, 'art.blp'), 'not text: MinimapCluster');
+  run('add', '-A');
+  run('commit', '-q', '-m', '1.60.1 (71309)');
+
+  const dir = path.join(temp('wcp-home-'), 'sources', 'copy');
+  assert.deepEqual(source.sourceStatus(dir), { present: false });
+  const first = source.fetchSource(dir, { url: remote, branch: 'forever' });
+  assert.deepEqual([first.first, first.version, first.build], [true, '1.60.1', 71309]);
+
+  const found = source.searchSource(dir, { pattern: 'minimap_onload|MinimapCluster' });
+  assert.deepEqual(found.hits.map((hit) => `${hit.file}:${hit.line}`),
+    ['Interface/AddOns/Blizzard_Minimap/Minimap.lua:1', 'Interface/AddOns/Blizzard_Minimap/Minimap.xml:1']);
+  assert.equal(found.files, 2, 'only Lua, XML and TOC files are searched');
+  assert.equal(source.searchSource(dir, { pattern: 'Minimap', within: '.xml' }).total, 1);
+  assert.throws(() => source.searchSource(dir, { pattern: '(' }), /regular expression/);
+  const part = source.readSource(dir, 'Interface/AddOns/Blizzard_Minimap/Minimap.lua', { line: 2, lines: 1 });
+  assert.deepEqual([part.from, part.to, part.total, part.lines], [2, 2, 4, ['  self:RegisterEvent("PLAYER_ENTERING_WORLD")']]);
+  assert.throws(() => source.readSource(dir, '../outside.lua'), /leaves the interface source/);
+
+  // The game is patched, and the mirror follows.
+  fs.appendFileSync(path.join(minimap, 'Minimap.lua'), '-- patched');
+  run('commit', '-q', '-am', '1.60.2 (71400)');
+  const second = source.fetchSource(dir, { url: remote, branch: 'forever' });
+  assert.deepEqual([second.first, second.updated, second.build], [false, true, 71400]);
+  assert.equal(source.fetchSource(dir, { url: remote, branch: 'forever' }).updated, false);
+
+  // A folder that is something else is never touched.
+  const other = temp('wcp-other-');
+  fs.writeFileSync(path.join(other, 'mine.txt'), 'mine');
+  assert.throws(() => source.fetchSource(other, { url: remote, branch: 'forever' }), /not a copy of the interface source/);
+  assert.throws(() => source.fetchSource(dir, { url: `${remote}-elsewhere`, branch: 'forever' }), /was left alone/);
+  assert.equal(fs.readFileSync(path.join(other, 'mine.txt'), 'utf8'), 'mine');
+});
+
+test('installed addons and their saved data are read from disk', () => {
+  const game = fakeGame();
+  const dir = path.join(game, 'Interface', 'AddOns');
+  // An addon with a Forever manifest next to a stub for other clients, as some addons ship them.
+  fs.mkdirSync(path.join(dir, 'Quests'));
+  fs.writeFileSync(path.join(dir, 'Quests', 'Quests.toc'), ['## Interface: 00000', '## Title: Quests|cFFFF0000 not supported|r', ''].join('\n'));
+  fs.writeFileSync(path.join(dir, 'Quests', 'Quests_Forever.toc'), ['## Interface: 16001', '## Title: |cffe6b85cQuest|rs', '## Notes: Shows quests.',
+    '## Version: 1.2', '## SavedVariables: QuestsDB, QuestsLog', '## SavedVariablesPerCharacter: QuestsCharDB', '## OptionalDeps: Maps, Other', '',
+    '# a comment', 'Libs/Lib.lua', 'Core.lua', ''].join('\n'));
+  addons.installBridge(game, BRIDGE_SOURCE, INSTALL);
+
+  const all = installed.listAddons(game);
+  assert.deepEqual(all.map((a) => a.name), ['Quests', 'WowCopilot'], 'the slots are not addons to anyone else');
+  const quests = all[0];
+  assert.deepEqual([quests.toc, quests.title, quests.version, quests.interface], ['Quests_Forever.toc', 'Quests', '1.2', '16001']);
+  assert.deepEqual([quests.saved, quests.savedPerCharacter, quests.optional, quests.files],
+    [['QuestsDB', 'QuestsLog'], ['QuestsCharDB'], ['Maps', 'Other'], ['Libs/Lib.lua', 'Core.lua']]);
+  assert.equal(installed.describeAddon(game, 'Nothing'), null);
+  assert.equal(installed.plain('|cffe6b85cBig|rMap'), 'BigMap');
+
+  const account = path.join(game, 'WTF', 'Account', 'TEST');
+  fs.writeFileSync(path.join(account, 'SavedVariables', 'Quests.lua'), ['QuestsDB = {', '\t["characters"] = {', '\t\t["Ann"] = {',
+    '\t\t\t["skills"] = {', '\t\t\t\t"Mining", -- [1]', '\t\t\t\t"Cooking", -- [2]', '\t\t\t},', '\t\t\t["level"] = 12,', '\t\t},', '\t},',
+    `\t["note"] = "caf${String.fromCharCode(92)}195${String.fromCharCode(92)}169",`, '}', 'QuestsLog = nil', ''].join('\n'));
+  fs.mkdirSync(path.join(account, 'Realm', 'Ann', 'SavedVariables'), { recursive: true });
+  fs.writeFileSync(path.join(account, 'Realm', 'Ann', 'SavedVariables', 'Quests.lua'), ['QuestsCharDB = {', '\t["done"] = true,', '}', ''].join('\n'));
+
+  const files = installed.savedFiles(game, 'Quests');
+  assert.deepEqual(files.map((f) => f.scope).sort(), ['Ann on Realm', 'account']);
+  const data = installed.readSaved(files.find((f) => f.scope === 'account').file);
+  assert.equal(installed.follow(data.QuestsDB, 'characters.Ann.skills.2'), 'Cooking', 'list positions count from 1, as in Lua');
+  assert.equal(installed.follow(data.QuestsDB, 'characters.Bob'), undefined);
+  assert.equal(installed.summarize(data.QuestsDB.note), JSON.stringify('caf' + String.fromCharCode(233)));
+  assert.match(installed.summarize(data.QuestsDB, { depth: 2 }), /characters = \{ -- table with 1 keys\n {4}Ann = <table with 2 keys>,/);
 });

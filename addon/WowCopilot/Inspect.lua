@@ -10,6 +10,7 @@
 --   cvars    game settings by name
 --   focus    what is under the mouse pointer
 --   screen   screen size and interface scale
+--   doc      Blizzard's API documentation for functions, events, tables and systems
 
 local _, ns = ...
 local B = ns.B
@@ -260,6 +261,168 @@ function presets.screen()
             uiScale = getCVar("uiScale"), useUiScale = getCVar("useUiScale"),
         },
     }
+end
+
+---------------------------------------------------------------------------
+-- Blizzard's own API documentation, as shipped inside the client. It always matches the
+-- running build. Loading it takes about a third of a second and 34 MB, once per session.
+
+local docIndex
+
+local function documentation()
+    if type(APIDocumentation) ~= "table" and type(APIDocumentation_LoadUI) == "function" then
+        pcall(APIDocumentation_LoadUI)
+    end
+    return type(APIDocumentation) == "table" and APIDocumentation or nil
+end
+
+-- "C_Container.GetContainerNumSlots", "UNIT_AURA" or "ItemQuality". The documentation's own
+-- GetFullName() gives a coloured chat link, so the name is put together here.
+local function docName(entry)
+    if entry.Type == "Event" then return entry.LiteralName or entry.Name end
+    local namespace = type(entry.System) == "table" and entry.System.Namespace or nil
+    if entry.Type == "Function" and type(namespace) == "string" and namespace ~= "" then
+        return namespace .. "." .. tostring(entry.Name)
+    end
+    return tostring(entry.Name)
+end
+
+local function buildDocIndex(D)
+    local index = { byName = {}, all = {} }
+    local function add(kind, entry, name)
+        if type(name) ~= "string" then return end
+        local item = { kind = kind, entry = entry, name = name }
+        index.all[#index.all + 1] = item
+        if not index.byName[name:lower()] then index.byName[name:lower()] = item end
+    end
+    for _, entry in ipairs(D.functions or {}) do add("function", entry, docName(entry)) end
+    for _, entry in ipairs(D.events or {}) do add("event", entry, docName(entry)) end
+    for _, entry in ipairs(D.tables or {}) do add("table", entry, docName(entry)) end
+    for _, entry in ipairs(D.systems or {}) do
+        add("system", entry, (type(entry.Namespace) == "string" and entry.Namespace ~= "") and entry.Namespace or entry.Name)
+    end
+    return index
+end
+
+-- "name: Type?" for an argument, a return value or a payload field; "Name = 3" for an enum value.
+local function fieldText(field)
+    if type(field) ~= "table" then return tostring(field) end
+    if field.EnumValue ~= nil then return tostring(field.Name) .. " = " .. tostring(field.EnumValue) end
+    local kind = tostring(field.Type or "?")
+    if field.InnerType ~= nil then kind = kind .. "<" .. tostring(field.InnerType) .. ">" end
+    local text = tostring(field.Name) .. ": " .. kind .. (field.Nilable and "?" or "")
+    if field.Default ~= nil then text = text .. " = " .. tostring(field.Default) end
+    return text
+end
+
+local function fieldList(fields, limit)
+    local out = { n = 0 }
+    if type(fields) ~= "table" then return out end
+    for i = 1, math.min(#fields, limit or 60) do
+        out.n = out.n + 1
+        out[out.n] = B.text(fieldText(fields[i]), 200)
+    end
+    return out
+end
+
+-- How many entries a documentation list has; lists above are cut off, and a list sent as
+-- JSON cannot carry its full length along.
+local function count(entries)
+    return type(entries) == "table" and #entries or 0
+end
+
+-- Every plain value the documentation attaches to an entry besides its name: restrictions
+-- such as SecretArguments or SecretWhenAurasRestricted, MayReturnNothing and the like.
+local function docFlags(entry)
+    local out = {}
+    for key, value in pairs(entry) do
+        local kind = type(value)
+        if (kind == "boolean" or kind == "number" or kind == "string")
+            and key ~= "Name" and key ~= "Type" and key ~= "LiteralName" and key ~= "Namespace" then
+            out[#out + 1] = tostring(key) .. "=" .. tostring(value)
+        end
+    end
+    table.sort(out)
+    local list = { n = math.min(#out, 20) }
+    for i = 1, list.n do list[i] = B.text(out[i], 120) end
+    return list
+end
+
+local function docNotes(entry)
+    local notes = entry.Documentation
+    if type(notes) == "string" then notes = { notes } end
+    local out = { n = 0 }
+    if type(notes) ~= "table" then return out end
+    for i = 1, math.min(#notes, 8) do
+        out.n = out.n + 1
+        out[out.n] = B.text(notes[i], 400)
+    end
+    return out
+end
+
+local function nameList(entries, limit)
+    local out = { n = 0 }
+    if type(entries) ~= "table" then return out end
+    for i = 1, math.min(#entries, limit) do
+        out.n = out.n + 1
+        out[out.n] = B.text(docName(entries[i]), 120)
+    end
+    return out
+end
+
+local function docEntry(item)
+    local entry = item.entry
+    local out = { kind = item.kind, name = B.text(item.name, 160), flags = docFlags(entry), notes = docNotes(entry) }
+    if item.kind == "function" then
+        out.arguments = fieldList(entry.Arguments)
+        out.returns = fieldList(entry.Returns)
+    elseif item.kind == "event" then
+        out.payload = fieldList(entry.Payload)
+    elseif item.kind == "table" then
+        out.type = B.text(entry.Type, 40)
+        out.fields = fieldList(entry.Fields, 120)
+        out.fieldCount = count(entry.Fields)
+    elseif item.kind == "system" then
+        out.functions = nameList(entry.Functions, 200)
+        out.events = nameList(entry.Events, 100)
+        out.tables = nameList(entry.Tables, 100)
+        out.counts = { functions = count(entry.Functions), events = count(entry.Events), tables = count(entry.Tables) }
+    end
+    return out
+end
+
+function presets.doc(cmd)
+    local D = documentation()
+    if not D then return { ok = false, error = "this client does not ship Blizzard's API documentation" } end
+    docIndex = docIndex or buildDocIndex(D)
+    local found, missing = { n = 0 }, { n = 0 }
+    local names = type(cmd.names) == "table" and cmd.names or {}
+    for i = 1, math.min(#names, 30) do
+        local wanted = tostring(names[i])
+        local item = docIndex.byName[wanted:lower()] or docIndex.byName[wanted:lower():gsub("^enum%.", "")]
+        if item then
+            found.n = found.n + 1
+            found[found.n] = docEntry(item)
+        else
+            missing.n = missing.n + 1
+            missing[missing.n] = B.text(wanted, 120)
+        end
+    end
+    local matches, matchTotal
+    if type(cmd.search) == "string" and cmd.search ~= "" then
+        local needle = cmd.search:lower()
+        matches, matchTotal = { n = 0 }, 0
+        for _, item in ipairs(docIndex.all) do
+            if item.name:lower():find(needle, 1, true) then
+                matchTotal = matchTotal + 1
+                if matches.n < 80 then
+                    matches.n = matches.n + 1
+                    matches[matches.n] = item.kind .. " " .. B.text(item.name, 160)
+                end
+            end
+        end
+    end
+    return { ok = true, found = found, missing = missing, matches = matches, matchTotal = matchTotal, size = #docIndex.all }
 end
 
 function I.run(cmd)

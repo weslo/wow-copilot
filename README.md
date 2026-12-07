@@ -7,9 +7,10 @@ own addon, swaps it into the running game in about a second, reads back any Lua 
 at the result in a screenshot the game takes, and fixes what is wrong. You keep playing. You
 never copy an error message or edit Lua yourself, unless you want to.
 
-**Status: early.** Phases 1 and 2 of the [plan](FEASIBILITY-AND-BUILDOUT-PLAN.md) work: setup,
+**Status: early.** Phases 1 to 3 of the [plan](FEASIBILITY-AND-BUILDOUT-PLAN.md) work: setup,
 the link to the running game, error reports, applying changes without a reload, inspection,
-screenshots and undo. Game knowledge and safety hardening come next.
+screenshots, undo, and looking things up in the game's own documentation, Blizzard's interface
+source and other installed addons. Safety hardening comes next.
 
 **Not affiliated with or endorsed by Blizzard Entertainment.** wow-copilot uses only what
 addons and ordinary files allow. Blizzard has not approved tools like this, and tolerates
@@ -93,6 +94,8 @@ and works with wow-copilot removed, so you can publish it like any other addon.
 | `wow_apply` | Apply the workspace addon. Module files go in live; anything else asks for a reload. Returns what runs and what failed. |
 | `wow_inspect` | Fixed, read-only questions: a frame, a tree of frames, whether an API exists, addons, settings, what is under the mouse |
 | `wow_screenshot` | The game's own screenshot, cut down to a frame |
+| `wow_source` | A local copy of Blizzard's interface source, fetched from a public mirror on request: search it and read from it |
+| `wow_addons`, `wow_savedvars` | What else is installed, and the data those addons saved, so a module can build on them |
 | `wow_errors` | Lua errors, warnings and blocked actions, with stacks |
 | `wow_eval` | Run a piece of Lua in the game and return the result, for looking and small experiments |
 | `wow_checkpoint`, `wow_undo` | Save a change as a git commit; take the last change back and apply the result |
@@ -116,7 +119,7 @@ workspace and its link alone; `wow_link` with `unlink: true` removes the link.
 |---|---|
 | `addon/WowCopilot/` | The bridge addon |
 | `server/` | The helper: `mcp.mjs` (MCP server), `cli.mjs`, and `lib/` |
-| `skills/` | What Claude is told: `build`, `setup`, `doctor`, `link` |
+| `skills/` | What Claude is told: `build`, `knowledge`, `setup`, `doctor`, `link` |
 | `hooks/` | Runs luacheck on a Lua file right after Claude edits it |
 | `templates/workspace/` | The scaffold for a user's workspace, including the module runtime |
 | `probe/` | The Phase 0 capability probe |

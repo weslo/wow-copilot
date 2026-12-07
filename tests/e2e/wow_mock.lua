@@ -237,6 +237,39 @@ function Screenshot()
 end
 
 ---------------------------------------------------------------------------
+-- A few entries of Blizzard's API documentation, in the shape the client has. As in the
+-- client, nothing is there until it is loaded.
+
+function APIDocumentation_LoadUI()
+    local container = { Name = "Container", Namespace = "C_Container", Type = "System" }
+    local numSlots = {
+        Name = "GetContainerNumSlots", Type = "Function", System = container,
+        Arguments = { { Name = "containerIndex", Type = "BagIndex", Nilable = false } },
+        Returns = { { Name = "numSlots", Type = "number", Nilable = false } },
+    }
+    local abbreviate = {
+        Name = "SetAbbreviateNumberData", Type = "Function", SecretArguments = "NotAllowed",
+        Arguments = { { Name = "data", Type = "table", InnerType = "NumberAbbrevData", Nilable = true } },
+    }
+    local bagUpdate = {
+        Name = "BagUpdate", LiteralName = "BAG_UPDATE", Type = "Event", System = container,
+        Payload = { { Name = "bagID", Type = "number", Nilable = false } },
+    }
+    local unitAura = {
+        Name = "UnitAura", LiteralName = "UNIT_AURA", Type = "Event", SecretWhenAurasRestricted = true,
+        Payload = { { Name = "unitTarget", Type = "UnitTokenVariant" }, { Name = "updateInfo", Type = "UnitAuraUpdateInfo", Nilable = true } },
+    }
+    local quality = {
+        Name = "ItemQuality", Type = "Enumeration", NumValues = 2, MinValue = 0, MaxValue = 1,
+        Fields = { { Name = "Poor", Type = "ItemQuality", EnumValue = 0 }, { Name = "Common", Type = "ItemQuality", EnumValue = 1 } },
+    }
+    container.Functions, container.Events, container.Tables = { numSlots }, { bagUpdate }, {}
+    APIDocumentation = {
+        functions = { numSlots, abbreviate }, events = { bagUpdate, unitAura }, tables = { quality }, systems = { container },
+    }
+end
+
+---------------------------------------------------------------------------
 -- Reload: refused unless a click is in progress
 
 C_UI = {

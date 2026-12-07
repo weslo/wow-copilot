@@ -27,7 +27,7 @@ this order. The first two always match the player's build.
   `SecretArguments=NotAllowed` or `SecretWhenAurasRestricted=true`. Read them before you rely
   on a combat-related value.
 - The first `doc` call of a session loads the documentation: about a third of a second and
-  34 MB in the game, until the next reload.
+  34 MB in the game, until the next reload. That is small enough not to mention.
 - Not everything is documented. If `doc` does not know a name, `api` still tells you whether
   it exists.
 
@@ -93,21 +93,26 @@ Rules for a module that uses another addon:
 ## When the game does not allow it
 
 This client runs the Midnight engine, which restricts addons on purpose. When a request falls
-under one of these, say so at the start, in one or two sentences, and offer the nearest thing
-that is possible. Do not build a weaker imitation and hope.
+under one of these, say so first: in one or two sentences, before you call any tool. Then offer
+the nearest thing that is possible, and look up what the build exposes before you promise
+details. Do not build a weaker imitation and hope.
+
+The rule behind the table: an addon may show what the game hands it, in any shape. It may not
+work things out from a fight, and it may not act for the player.
 
 | Asked for | Answer |
 |---|---|
-| A rotation helper, or anything that tells the player which ability to press in a fight | Not possible, and not something this tool builds. Blizzard ships its own combat assistance; an addon can at most present what that system exposes. Look it up with `doc` before promising anything. |
-| A boss mod with its own timers or warnings from combat events | The combat log is closed to addon logic. What Blizzard's own encounter warnings expose can be restyled; check `doc` for what exists. |
-| A damage meter that counts for itself | Not possible. The built-in meter's data can be shown differently. |
-| Unit frames or nameplates that react to health, auras or casts with their own logic | Displaying the values works; many of them are "secret", which means code may pass them to a widget but not compare them or calculate with them. `doc` marks them. |
-| Anything that plays for the player: casting, targeting, moving, deciding what to do next | Never. This tool does not automate play, and `wow_eval` refuses it. |
-| A chore tied to something the player does, such as selling grey items when they open a merchant | Possible as a module, because the player sets it off. Say exactly what it will do before you build it, and never do such a thing yourself through `wow_eval`. |
+| A rotation helper: working out which ability to press | An addon cannot work that out. Blizzard's own combat assistance does, and what it exposes can be shown in another place or style, which is still Blizzard's suggestion and not yours. On build 71309 that is the `C_AssistedCombat` system. Offer that. |
+| A boss mod with its own timers or warnings from combat events | The combat log is closed to addon logic. What Blizzard's own encounter warnings expose can be restyled; search `doc` for what this build has. |
+| A damage meter that counts for itself | An addon cannot count. The built-in meter's data can be shown differently; on build 71309 that is the `C_DamageMeter` system. |
+| Unit frames or nameplates that react to health, auras or casts with their own logic | Displaying the values works. Many of them are "secret": code may pass them to a widget but not compare them or calculate with them. `doc` marks them. |
+| Anything that acts for the player: casting, targeting, moving, answering other players | Never. This tool does not automate play, and `wow_eval` refuses it. |
+| A chore that follows directly from something the player does, and touches only their own things: selling grey items or repairing when they open a merchant | Possible as a module, because the player sets it off each time. Say exactly what it will do and build it once they agree. Do not test it by doing the chore yourself through `wow_eval`. |
 | Reading files, reaching the internet, or talking to other programs from inside an addon | Addons cannot. The helper outside the game can read files for you; nothing reaches the game except through the tools. |
 
 Everything that is display and convenience is open: bags, maps, quests, professions, chat,
 tooltips, collections, social lists, settings panels, action bars through Blizzard's helpers.
 
-To find out which side a request falls on, look for the `marked:` lines in `doc`, and try the
-smallest version with `wow_eval` before building the feature.
+The system names above are from one build. Before building on one, confirm it with `doc`, and
+read its `marked:` lines. For a feature without side effects, try the smallest version with
+`wow_eval` first.

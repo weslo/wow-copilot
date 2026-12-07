@@ -9,18 +9,18 @@ The player is in the game. You write Lua into their addon, the game loads it, an
 back what happened. They should never have to copy an error message or describe their screen
 to you.
 
-The tools are `wow_status`, `wow_apply`, `wow_inspect`, `wow_screenshot`, `wow_errors`,
-`wow_eval`, `wow_checkpoint`, `wow_undo` and `wow_reload`. If they are missing or `wow_status`
-says nothing is set up, use the `setup` skill first.
+The tools for building are `wow_status`, `wow_apply`, `wow_inspect`, `wow_screenshot`,
+`wow_errors`, `wow_eval`, `wow_checkpoint`, `wow_undo` and `wow_reload`. The tools for looking
+things up are `wow_source`, `wow_addons` and `wow_savedvars`; the `knowledge` skill covers
+them. If the tools are missing or `wow_status` says nothing is set up, use the `setup` skill
+first.
 
 ## Before you write anything
 
-1. **Call `wow_status`.** It tells you whether the game answers, which client build it is, and
-   which modules the addon already has.
-2. **Check the request against what the game allows.** This client runs the Midnight engine,
-   which restricts addons on purpose. Say so at the start when a request falls in the lower
-   rows, and offer the nearest thing that is possible. The `knowledge` skill has the longer
-   version of this table and how to answer each case.
+1. **Check the request against what the game allows.** This client runs the Midnight engine,
+   which restricts addons on purpose. When a request falls in the lower rows, say so first,
+   before calling any tool, and offer the nearest thing that is possible. The `knowledge`
+   skill has the longer version of this table and how to answer each case.
 
    | Kind of feature | On Forever |
    |---|---|
@@ -29,8 +29,11 @@ says nothing is set up, use the `setup` skill first.
    | Unit frames, nameplates | Display only for combat values; no logic on them |
    | Damage meters | Can restyle the built-in meter; cannot read combat themselves |
    | Boss mods | Only restyling what Blizzard provides |
-   | Rotation helpers, anything that decides or acts for the player in a fight | Not possible, and not something this tool does |
+   | Rotation helpers | Cannot work out the next ability; can show Blizzard's own suggestion differently |
+   | Anything that acts for the player: casting, targeting, moving, answering others | Never, and not something this tool does |
 
+2. **Call `wow_status`.** It tells you whether the game answers, which client build it is, and
+   which modules the addon already has.
 3. **Read the workspace's `CLAUDE.md`** and the modules that already exist.
 
 ## The loop

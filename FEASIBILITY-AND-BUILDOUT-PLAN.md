@@ -5,8 +5,9 @@
 - **Status:** Phase 0 is done. What the client allows, and the lanes chosen from it, are in
   [docs/CAPABILITIES-forever-71309.md](docs/CAPABILITIES-forever-71309.md). Phases 1 and 2
   are done: on 2026-12-06 a clock was added to the running game, then changed ten times in a
-  row with no reload, each change checked from the game. Phase 3 has started: its first
-  findings are recorded under the phase, and no code is written yet.
+  row with no reload, each change checked from the game. Phase 3 is done too: on 2026-12-07 a
+  module was built on another installed addon's data, and a fresh agent given only the
+  skills turned down what the engine forbids. Next is Phase 4.
 
 Names: the repo and Claude Code plugin are `wow-copilot`; the in-game bridge addon is
 `WowCopilot`, with helper slots `WowCopilot_Slot_NNNN`.
@@ -407,7 +408,7 @@ Sizes are rough estimates in working sessions with you testing in game.
   and `wow_apply` work out what the game lacks. Still open from Phase 1: a fresh Claude Code
   session with the plugin loaded, and the game in the background.
 
-### Phase 3: game knowledge (2 to 3 sessions)
+### Phase 3: game knowledge (done 2026-12-07)
 
 - Ask the running client: does this API exist, what does this frame look like, what build is
   this. Includes loading Blizzard's in-game API documentation, which always matches the live build.
@@ -437,12 +438,34 @@ Sizes are rough estimates in working sessions with you testing in game.
   - **Web sources.** Blizzard's support site and several news sites refuse scripted fetches,
     and tradeskillmaster.com forbids AI agents and scripts. warcraft.wiki.gg serves raw wiki
     text through its API.
-- **Planned shape:** a `doc` question for `wow_inspect` (the in-game documentation);
-  `wow_source` (fetch, search and read the mirror, kept in the helper's folder); `wow_addons`
-  (what is installed, from disk); `wow_savedvars` (another addon's saved data, parsed); and a
-  `knowledge` skill that says where to look things up and in which order.
-- **Waiting on two decisions:** whether to download the source mirror, and which test module
-  to build on another addon's data.
+- **Built:** a `doc` question for `wow_inspect` (the in-game documentation); `wow_source`
+  (fetch, search and read the mirror, kept in the helper's folder and never in this
+  repository); `wow_addons` (what is installed, from disk); `wow_savedvars` (another addon's
+  saved data, parsed); and a `knowledge` skill that says where to look things up, in which
+  order, and how to answer what the engine forbids.
+- **In the real game, 2026-12-07:** the exit is met.
+  - The source mirror was fetched with the owner's agreement: an 8 MB download, 54 MB on
+    disk, at the installed build. A search across its 4,493 files takes under a second.
+  - `doc` answered from the client's own documentation in three seconds, restriction marks
+    included.
+  - A module was built on another addon's saved data: a panel of every character's
+    professions and skill. The game was asked first which function names a profession and
+    whether the close-button template exists; the module went in live, raised no error, and
+    was checked by inspection and a screenshot.
+  - A fresh agent that was given only the two skills answered five requests. It turned down
+    a rotation helper, a boss mod driven by the combat log and a damage meter that counts
+    for itself, each at the start and each with the nearest thing that is allowed. It went
+    ahead with gold in a tooltip, and with selling grey items when a merchant opens after
+    saying exactly what that would do.
+  - That agent also named five unclear points in the skills: whether to refuse before or
+    after the first tool call, a rotation row that forbade and half-allowed the same thing,
+    no word on waiting for agreement to a chore, and two smaller gaps. All are fixed.
+- **Also found:** opening this repository as a project made Claude Code start the plugin's
+  server from the root `.mcp.json`, where the plugin's path variable does not exist. The
+  server is now named in the plugin manifest, and Claude Code connects to it when the
+  repository is loaded as a plugin. That is the first handshake with a real Claude Code.
+- **Still open:** a whole conversation in a fresh Claude Code session with the plugin loaded,
+  and replies from the game while it is in the background (slots do load there).
 
 ### Phase 4: safety hardening (2 sessions; principles applied from Phase 1)
 

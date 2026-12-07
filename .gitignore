@@ -1,6 +1,9 @@
 # Raw probe output: timings, file names and screenshots' details from one machine.
 probe/results/
 
+# The developer's own test workspace: a separate git repository that lives inside this folder.
+/workspace/
+
 # Local tooling
 .venv/
 node_modules/

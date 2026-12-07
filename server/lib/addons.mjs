@@ -244,7 +244,9 @@ export function checkAddonName(name) {
   if (typeof name !== 'string' || !/^[A-Za-z][A-Za-z0-9_-]{1,39}$/.test(name)) {
     throw new Error('An addon name must be 2 to 40 letters, digits, "_" or "-", starting with a letter.');
   }
-  if (/^WowCopilot/i.test(name) || /^Blizzard_/i.test(name)) throw new Error(`The addon name "${name}" is reserved.`);
+  // The helper's own folders are WowCopilot and WowCopilot_<something>. File names on Windows
+  // ignore case, so the check does too. A name such as WowCopilotUI is free.
+  if (/^WowCopilot(_|$)/i.test(name) || /^Blizzard_/i.test(name)) throw new Error(`The addon name "${name}" is reserved.`);
 }
 
 function samePath(a, b) {

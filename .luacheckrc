@@ -3,7 +3,7 @@
 std = "lua51"
 max_line_length = 140
 -- templates/ holds Lua with {{PLACEHOLDERS}}; tests/ holds stand-ins for the game client.
-exclude_files = { ".venv/", "probe/results/", "node_modules/", "templates/", "tests/" }
+exclude_files = { ".venv/", "probe/results/", "node_modules/", "templates/", "tests/", "workspace/" }
 
 files["addon/"] = {
     ignore = { "212/self" },

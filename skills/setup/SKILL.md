@@ -12,15 +12,16 @@ Setup writes into the player's game folder, so say what it will do and get a yes
    - Where the workspace should live. It is a git repository of their own, so suggest a folder
      next to their other projects.
    - What the addon is called. This becomes its folder name (letters, digits, `_` or `-`, for
-     example `MyUI`) and they can give a nicer title for the game's AddOns list.
+     example `MyUI`). They can also give a nicer title for the game's AddOns list, and choose
+     its slash command; by default that is the name in lower case (`/myui`).
 3. **Tell them what will be written**, then wait for their go-ahead:
    - `Interface\AddOns\WowCopilot`, the bridge addon, and 1,000 small `WowCopilot_Slot_NNNN`
      folders it uses to receive messages. They sit under one collapsible "wow-copilot" heading
      in the AddOns list and add about a second to login.
    - One link, `Interface\AddOns\<their addon>`, pointing at the addon folder in the workspace.
    - Nothing else in the game folder is touched, and no existing addon is changed.
-4. **Call `wow_setup`** with `workspace_dir`, `addon_name` and, if they gave one,
-   `addon_title`. Leave `game_dir` out; it is found automatically. If the tool reports more
+4. **Call `wow_setup`** with `workspace_dir`, `addon_name` and, if they gave them,
+   `addon_title` and `addon_slash`. Leave `game_dir` out; it is found automatically. If the tool reports more
    than one installation, ask which one.
 5. **Ask the player to type `/reload` in game**, or to log in if the game is not running. The
    game finds new addon folders at a reload or login; it does not need a restart.

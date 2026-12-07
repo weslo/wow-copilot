@@ -55,8 +55,15 @@ export class Context {
     return this.activeLink;
   }
 
+  /**
+   * The workspace a tool should act on: the one that contains the given or current folder,
+   * or else the only workspace this computer has set up.
+   */
   workspace(dir) {
-    return findWorkspace(dir || this.projectDir || process.cwd());
+    const found = findWorkspace(dir || this.projectDir || process.cwd());
+    if (found || dir) return found;
+    const known = Object.keys(this.config().workspaces || {}).filter((root) => fs.existsSync(path.join(root, 'wow-copilot.json')));
+    return known.length === 1 ? findWorkspace(known[0]) : null;
   }
 
   /** Real milliseconds for a number of game seconds. */
@@ -160,7 +167,9 @@ async function wowSetup(ctx, args) {
     if (workspace && workspace.root !== root) workspace = null; // a workspace above it does not count
     if (!workspace) {
       if (!args.addon_name) throw new ToolError('addon_name is needed to create a new workspace: the name of the addon folder, such as "MyUI".');
-      const made = scaffold(ctx.templateDir, root, { addon: args.addon_name, title: args.addon_title, interfaceVersion });
+      const made = scaffold(ctx.templateDir, root, {
+        addon: args.addon_name, title: args.addon_title, interfaceVersion, slash: args.addon_slash,
+      });
       const git = gitInit(root);
       workspace = findWorkspace(root);
       out.push(`Workspace: created at ${root} with the addon "${made.addon}" (${git.git}).`);
@@ -607,6 +616,7 @@ export const TOOLS = [
         workspace_dir: { type: 'string', description: 'Folder for the player\'s workspace repository. Created when it does not exist.' },
         addon_name: { type: 'string', description: 'Folder name of the player\'s addon, such as "MyUI". Letters, digits, _ and -.' },
         addon_title: { type: 'string', description: 'The name shown in the game\'s AddOns list. Defaults to addon_name.' },
+        addon_slash: { type: 'string', description: 'The addon\'s slash command without the slash, such as "myui". Defaults to addon_name in lower case.' },
         ring_size: { type: 'number', description: 'Number of slot addons, 50 to 5000. Default 1000.' },
       },
     },

@@ -112,7 +112,12 @@ test('a workspace is created, linked and unlinked without touching anything else
   assert.match(runtime, /SLASH_MY_UI1 = "\/myui"/);
   assert.throws(() => workspace.scaffold(TEMPLATE, root, { addon: 'Other', interfaceVersion: 16001 }), /already a wow-copilot workspace/);
   assert.throws(() => workspace.scaffold(TEMPLATE, game, { addon: 'Other', interfaceVersion: 16001 }), /not empty/);
-  assert.throws(() => workspace.scaffold(TEMPLATE, path.join(root, 'x'), { addon: 'WowCopilotThing', interfaceVersion: 16001 }), /reserved/);
+  for (const reserved of ['WowCopilot', 'wowcopilot', 'WowCopilot_Slot_0001', 'WOWCOPILOT_Mine', 'Blizzard_UI']) {
+    assert.throws(() => workspace.scaffold(TEMPLATE, path.join(root, 'x'), { addon: reserved, interfaceVersion: 16001 }), /reserved/);
+  }
+  const values = workspace.templateValues('WoWCopilotUI', null, 16001, '/Copilot');
+  assert.deepEqual([values.SLASH, values.SLASHKEY, values.DB], ['copilot', 'WOWCOPILOTUI', 'WoWCopilotUIDB']);
+  assert.throws(() => workspace.templateValues('UI', null, 16001, 'has space'), /slash command/);
 
   const found = workspace.findWorkspace(path.join(root, 'My-UI', 'modules'));
   assert.equal(found.root, root);

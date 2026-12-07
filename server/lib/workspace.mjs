@@ -11,14 +11,16 @@ const BEGIN = '# wow-copilot:modules:begin';
 const END = '# wow-copilot:modules:end';
 
 /** Names derived from the addon's name, for the template. */
-export function templateValues(addon, title, interfaceVersion) {
+export function templateValues(addon, title, interfaceVersion, slash) {
   const identifier = addon.replace(/[^A-Za-z0-9_]/g, '_');
+  const command = (slash || addon.replace(/[^A-Za-z0-9]/g, '')).replace(/^\//, '').toLowerCase();
+  if (!/^[a-z][a-z0-9]{1,23}$/.test(command)) throw new Error('A slash command must be 2 to 24 letters or digits, starting with a letter.');
   return {
     ADDON: addon,
     TITLE: title || addon,
     INTERFACE: String(interfaceVersion),
     DB: `${identifier}DB`,
-    SLASH: addon.replace(/[^A-Za-z0-9]/g, '').toLowerCase(),
+    SLASH: command,
     SLASHKEY: identifier.toUpperCase(),
   };
 }
@@ -39,11 +41,11 @@ function isEmptyDir(dir) {
  * Creates a workspace at `root` from the template. Refuses a folder that already has
  * anything in it, so it can never overwrite work.
  */
-export function scaffold(templateDir, root, { addon, title, interfaceVersion }) {
+export function scaffold(templateDir, root, { addon, title, interfaceVersion, slash }) {
   checkAddonName(addon);
   if (fs.existsSync(path.join(root, WORKSPACE_FILE))) throw new Error(`${root} is already a wow-copilot workspace.`);
   if (!isEmptyDir(root)) throw new Error(`${root} is not empty. Choose a new or empty folder for the workspace.`);
-  const values = templateValues(addon, title, interfaceVersion);
+  const values = templateValues(addon, title, interfaceVersion, slash);
   const written = [];
   const copy = (from, to) => {
     for (const entry of fs.readdirSync(from, { withFileTypes: true })) {

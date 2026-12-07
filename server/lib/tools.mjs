@@ -389,7 +389,7 @@ async function wowStatus(ctx, args) {
     lines.push(modules.length ? `Addons built with wow-copilot:\n${indent(modules.join('\n'), '  ')}` : 'Addons built with wow-copilot: none loaded.');
     const stats = s.stats || {};
     const guards = [['blockedCalls', 'call(s) stopped by the eval guard'], ['expired', 'command(s) skipped as too old'],
-      ['foreignRegistrations', 'registration(s) by the wrong addon refused']]
+      ['foreignRegistrations', 'registration(s) by the wrong addon refused'], ['strayCalls', 'call(s) to the bridge from outside a slot ignored']]
       .filter(([key]) => Number(stats[key]) > 0).map(([key, label]) => `${Number(stats[key])} ${label}`);
     if (guards.length) lines.push(`Guards so far: ${guards.join(', ')}.`);
     lines.push(`Slot loads so far: ${stats.pollsRan ?? 0} of ${stats.polls ?? 0} ran; in combat ${stats.combatPollsRan ?? 0} of ${stats.combatPolls ?? 0}; `
@@ -485,7 +485,7 @@ async function wowEval(ctx, args) {
     return describeEval(reply);
   } catch (error) {
     if (error instanceof LinkError && error.code === 'deferred') {
-      return `${error.message} Call wow_eval with result_of: ${error.id} to read the result afterwards.`;
+      return error.dropped ? error.message : `${error.message} Call wow_eval with result_of: ${error.id} to read the result afterwards.`;
     }
     throw error;
   }
@@ -661,8 +661,10 @@ async function wowApply(ctx, args) {
         reply = await link.request({ kind: 'load', addon: workspace.addon, files, present }, { timeoutMs: ctx.ms(args.timeout_seconds ?? 20) });
       } catch (error) {
         if (error instanceof LinkError && error.code === 'deferred') {
-          return [...lines, 'The player is in combat, so the change waits: the bridge applies it when the fight ends. '
-            + 'Call wow_apply again after that to see the result.'].join('\n');
+          return [...lines, error.dropped
+            ? 'The player is in combat and too many changes are already waiting, so this one was not kept. Call wow_apply again after the fight.'
+            : 'The player is in combat, so the change waits: the bridge applies it when the fight ends. '
+              + 'Call wow_apply again after that to see the result.'].join('\n');
         }
         throw error;
       }
@@ -941,18 +943,19 @@ async function wowAddons(ctx, args) {
   const gameDir = ctx.gameDir();
   if (!args.name) {
     const all = listAddons(gameDir);
-    const lines = [`${all.length} addons in ${gamePaths(gameDir).addons} (wow-copilot's slots not counted). Read from disk, so the game need not be running.`, '', FROM_GAME];
+    const lines = [`${all.length} addons in ${gamePaths(gameDir).addons} (wow-copilot's slots not counted). Read from disk, so the game need not be running.`,
+      'Call wow_addons with a name for one addon’s files and saved data.', '', FROM_GAME];
     for (const a of all) {
       const facts = [a.loadOnDemand ? 'loads on demand' : null, a.link ? 'a link to a folder elsewhere' : null,
         a.saved.length + a.savedPerCharacter.length ? 'saves data' : null].filter(Boolean);
       lines.push(`${a.name}${a.version ? ` ${a.version}` : ''}${a.title !== a.name ? ` ("${a.title}")` : ''}: ${a.notes || 'no description'}${facts.length ? ` [${facts.join(', ')}]` : ''}`);
     }
-    lines.push('', 'Call wow_addons with a name for one addon’s files and saved data.');
     return lines.join('\n');
   }
   const addon = describeAddon(gameDir, checkFolderName(args.name));
   if (!addon) return `There is no addon folder called ${args.name} with a TOC the game would load.`;
-  const lines = [FROM_GAME, `${addon.name}${addon.version ? ` ${addon.version}` : ''}: ${addon.notes || 'no description'}`,
+  const lines = ['Read the addon’s source in its folder with your file tools. wow_savedvars reads its saved data; in the running game the same data is in the globals it saves.',
+    '', FROM_GAME, `${addon.name}${addon.version ? ` ${addon.version}` : ''}: ${addon.notes || 'no description'}`,
     `Folder: ${addon.dir}${addon.link ? ' (a link to a folder elsewhere)' : ''}`,
     `Manifest: ${addon.toc}, interface ${addon.interface || 'not given'}${addon.loadOnDemand ? ', loads on demand' : ''}`];
   if (addon.dependencies.length) lines.push(`Needs: ${addon.dependencies.join(', ')}`);
@@ -962,7 +965,6 @@ async function wowAddons(ctx, args) {
   const saved = savedFiles(gameDir, addon.name);
   for (const file of saved.slice(0, 8)) lines.push(`  saved file (${file.scope}): ${kilobytes(file.size)}, written ${new Date(file.mtimeMs).toLocaleString()}`);
   lines.push(`${addon.files.length} files in load order: ${addon.files.slice(0, 60).join(', ')}${addon.files.length > 60 ? ', ...' : ''}`);
-  lines.push('Read its source in that folder with your file tools. wow_savedvars reads its saved data; in the running game the same data is in the globals named above.');
   return lines.join('\n');
 }
 
@@ -976,14 +978,15 @@ async function wowSavedvars(ctx, args) {
   const file = files[0];
   const data = readSaved(file.file);
   const lines = [`${args.addon}, saved data (${file.scope}): ${kilobytes(file.size)}, written ${new Date(file.mtimeMs).toLocaleString()}.`,
-    'This is what the game wrote at the last logout or reload. In the running game the values may be newer.', '', FROM_GAME];
+    'This is what the game wrote at the last logout or reload. In the running game the values may be newer.',
+    ...(args.variable ? [] : ['Pass variable, and path to go deeper: path "characters.Name.professions" follows keys; list positions count from 1.']),
+    '', FROM_GAME];
   const options = { depth: args.depth ?? 3, keys: args.keys ?? 30 };
   if (!args.variable) {
     for (const [name, value] of Object.entries(data)) lines.push(`${name} = ${summarize(value, { ...options, depth: Math.min(options.depth, 2) })}`);
-    lines.push('', 'Pass variable, and path to go deeper: path "characters.Name.professions" follows keys; list positions count from 1.');
     return lines.join('\n');
   }
-  if (!(args.variable in data)) return `${args.addon} saves no variable called ${args.variable}. It saves: ${Object.keys(data).join(', ')}.`;
+  if (!(args.variable in data)) return [`${args.addon} saves no variable called ${args.variable}. It saves:`, FROM_GAME, Object.keys(data).join(', ')].join('\n');
   const value = follow(data[args.variable], args.path);
   if (value === undefined) return `There is nothing at ${args.variable}.${args.path} in the saved data.`;
   lines.push(`${args.variable}${args.path ? `.${args.path}` : ''} = ${summarize(value, options)}`);
@@ -1212,7 +1215,8 @@ export const TOOLS = [
     description: 'Run a piece of Lua in the running game and return what it returns and prints. For looking at the interface '
       + '(frame sizes, anchors, whether an API exists) and for small experiments. The code runs with the player\'s interface, live: '
       + 'it must not send chat, mail, trades or invites, spend or delete anything, change settings, or act for the player in the game. '
-      + 'Code that names such functions is not run unless the player agreed and confirm_side_effects is set; gameplay automation is never run. '
+      + 'Code that names such functions is not run unless the player agreed and confirm_side_effects is set, and the game side refuses the same functions '
+      + 'when code reaches them another way. Gameplay automation, and code that is put together while it runs (loadstring, RunScript, setfenv), is never run. '
       + 'During combat the code waits until the fight ends. A loop that never ends freezes the game.',
     inputSchema: {
       type: 'object',

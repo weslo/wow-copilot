@@ -195,7 +195,7 @@ export function shippedBridgeVersion(sourceDir) {
  * installation id, rewrites what changed, and resets every slot to "nothing waiting".
  */
 export function installBridge(gameDir, sourceDir, { ring = DEFAULT_RING, interfaceVersion, installId, budgetMB = 200 }) {
-  if (typeof budgetMB !== 'number' || !(budgetMB >= 1 && budgetMB <= 100000)) throw new Error('The log budget must be 1 to 100000 megabytes');
+  if (typeof budgetMB !== 'number' || !(budgetMB >= 0.1 && budgetMB <= 100000)) throw new Error('The log budget must be 0.1 to 100000 megabytes');
   assertGameDir(gameDir);
   if (!Number.isInteger(ring) || ring < MIN_RING || ring > MAX_RING) throw new Error(`The ring size must be ${MIN_RING} to ${MAX_RING}`);
   if (!/^[0-9a-f]{8}$/.test(installId)) throw new Error('installId must be 8 hex digits');

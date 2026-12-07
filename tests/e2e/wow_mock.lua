@@ -9,6 +9,8 @@
 local py = __py
 local mock = { clock = 0, timers = {}, frames = {}, loaded = {}, errors = {}, combat = false, fps = 60 }
 __mock = mock
+mock.namespaces = {} -- each addon's private table, so a test can look at the bridge's state
+mock.acted = {}      -- what reached the functions that act beyond the interface
 
 local handler = function(message)
     mock.errors[#mock.errors + 1] = tostring(message)
@@ -65,6 +67,10 @@ function hooksecurefunc(target, name, fn)
     end
 end
 SlashCmdList = {}
+
+-- Functions that act beyond the interface. They only write down that they were reached.
+function SendChatMessage(text, channel) mock.acted[#mock.acted + 1] = "chat:" .. tostring(text) end
+function CastSpellByName(name) mock.acted[#mock.acted + 1] = "cast:" .. tostring(name) end
 
 local cvars = { maxFPSBk = "30", useMaxFPSBk = "1", scriptErrors = "0", screenshotFormat = "jpeg" }
 function GetCVar(name) return cvars[name] end
@@ -189,6 +195,7 @@ end
 
 local function runFiles(name, files)
     local namespace = {}
+    mock.namespaces[name] = namespace
     for i = 1, #files do
         local file = files[i]
         if file.code == nil then

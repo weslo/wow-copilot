@@ -335,16 +335,41 @@ def main():
         expect("eval automation", tool("eval", code='CastSpellByName("Fireball")'), "Not run", "does not play the game")
         check("nothing with a side effect reached the game", "SendChatMessage" not in open(game.log_file, "rb").read().decode("latin-1"))
 
+        # --- The bridge's own guard: names the helper's text check could not read ------
+        def acted():
+            return runner.in_game(lambda session: list(session.mock.acted.values()))
+
+        out = tool("eval", code='return _G["Send" .. "ChatMessage"]("hello", "SAY")')
+        expect("a name put together at run time", out, "raised an error", "wow-copilot blocked SendChatMessage")
+        out = tool("eval", code='local name = "Set" .. "CVar"\nreturn C_CVar[name]("scriptErrors", "1")')
+        expect("a member put together at run time", out, "wow-copilot blocked C_CVar.SetCVar")
+        out = tool("eval", code='return C_CVar.GetCVar("scriptErrors"), _G.UIParent == UIParent')
+        expect("reading through a guarded namespace still works", out, '1: "0"', "2: true")
+        out = tool("eval", code='local list = _G["Slash" .. "CmdList"]\nreturn list.WOWCOPILOT("off")')
+        expect("a table that runs commands", out, "wow-copilot blocked SlashCmdList")
+        out = tool("eval", code="WCP_TEST_GLOBAL = 5\nreturn WCP_TEST_GLOBAL, _G.WCP_TEST_GLOBAL")
+        expect("globals can still be set and read", out, "1: 5", "2: 5")
+        check("no blocked call acted: %s" % acted(), acted() == [])
+        out = tool("eval", code='SendChatMessage("agreed", "SAY")\nreturn 1', confirm_side_effects=True)
+        expect("with the player's yes the call goes through", out, "1: 1")
+        check("the agreed call acted, once", acted() == ["chat:agreed"])
+        out = tool("eval", code='return _G["Cast" .. "SpellByName"]("Fireball")', confirm_side_effects=True)
+        expect("gameplay stays blocked, yes or no", out, "wow-copilot blocked CastSpellByName")
+        check("nothing was cast", acted() == ["chat:agreed"])
+        expect("the status counts what the guard stopped", tool("status"), "Guards so far: 4 call(s) stopped by the eval guard")
+
         # --- Build something and apply it by reload ------------------------------------
         modules = os.path.join(workspace, ADDON, "modules")
         with open(os.path.join(modules, "Clock.lua"), "w", encoding="utf-8") as handle:
             handle.write(CLOCK)
         with open(os.path.join(modules, "Broken.lua"), "w", encoding="utf-8") as handle:
             handle.write(BROKEN)
+        with open(os.path.join(modules, "Extra.lua"), "w", encoding="utf-8") as handle:
+            handle.write(HELLO % ("Extra", "TestUI_Extra = true"))
         runner.auto_reload = True
         out = tool("apply", reason="Add a clock under the minimap.")
         runner.auto_reload = False
-        expect("apply", out, "Added to the TOC: modules\\Broken.lua, modules\\Clock.lua", "Applied live, without a reload",
+        expect("apply", out, "Added to the TOC: modules\\Broken.lua, modules\\Clock.lua, modules\\Extra.lua", "Applied live, without a reload",
                "Clock enabled", "Broken failed", "Lua errors raised by this change: 1", "modules/Broken.lua:6")
         check("new modules need no reload", runner.sessions == 1)
         expect("the clock module ran", tool("eval", code="TestUI_ClockShown"), "1: true")
@@ -390,6 +415,13 @@ def main():
         expect("a change that needs a reload", out, "A reload is needed", "Runtime.lua", "The interface reloaded", "Clock enabled",
                "Broken failed", "Lua errors from %s while loading: 1" % ADDON, "modules/Broken.lua:6")
         check("that apply went through a reload", runner.sessions == 2)
+
+        # A module the game loaded at login, not one swapped in live, is matched to its file too.
+        os.remove(os.path.join(modules, "Extra.lua"))
+        out = tool("apply")
+        expect("a deleted module that was loaded at login", out, "Removed from the TOC: modules\\Extra.lua",
+               "Removed from the game, because their files are gone: Extra")
+        check("deleting it needed no reload", runner.sessions == 2)
 
         # --- Looking at the interface --------------------------------------------------
         out = tool("inspect", what="frame", name="TestUIClock")
@@ -453,29 +485,142 @@ def main():
         out = tool("eval", code="return 6 * 7", timeout_seconds=4)
         expect("eval in combat", out, "in combat", "result_of")
         held = re.search(r"result_of: (\d+)", out)
+        # Nothing is looked at or changed during the fight; the bridge still says how it is.
+        expect("status answers during a fight", tool("status"), "IN COMBAT")
+        expect("no questions during a fight", tool("inspect", what="frame", name="Minimap", timeout_seconds=2), "The player is in combat")
+        shots_before = sorted(os.listdir(game.shots))
+        expect("no screenshots during a fight", tool("screenshot", timeout_seconds=2), "takes no screenshots during a fight")
+        write_module("Clock.lua", CLOCK.replace("ClockVersion = 1", "ClockVersion = 5"))
+        expect("a change waits for the fight to end", tool("apply", timeout_seconds=2), "The player is in combat, so the change waits")
+        check("nothing changed during the fight", runner.in_game(lambda session: session.lua.globals().TestUI_ClockVersion) == 2)
         runner.in_game(lambda session: session.mock.setCombat(False))
         time.sleep(1.0)
+        check("the change went in when the fight ended", runner.in_game(lambda session: session.lua.globals().TestUI_ClockVersion) == 5)
+        check("no picture was taken that nobody waits for", sorted(os.listdir(game.shots)) == shots_before)
+        expect("apply after the fight", tool("apply"), "Applied live, without a reload: modules/Clock.lua")
         if held:
             expect("eval after combat", tool("eval", result_of=int(held.group(1))), "1: 42")
 
+        # --- Slot files and calls that did not come from this helper -------------------
+        def bridge(session):
+            return session.mock.namespaces["WowCopilot"].B
+
+        def plant(session):
+            b = bridge(session)
+            real, cursor, last = b.session, int(b.link.cursor), int(b.link.lastCommand)
+            later, run = int(time.time()) + 600, '{ id = %d, exp = %d, kind = "eval", code = "WCP_PLANT_%s = true" }'
+            payloads = [
+                '{ v = 1, s = "0badc0de", cmds = { %s } }' % (run % (last + 1, later, "SESSION")),   # another session
+                '{ v = 7, s = "%s", cmds = { %s } }' % (real, run % (last + 1, later, "VERSION")),   # another protocol version
+                '{ v = 1, s = "%s", cmds = { %s } }' % (real, run % (last, later, "REPLAY")),        # a command number already used
+                '{ v = 1, knock = "stale", wall = %d }' % (int(time.time()) - 3600),                 # an hour-old knock
+                '"not a table"',
+                '{ v = 1, s = "%s", cmds = { %s } }' % (real, run % (last + 1, 1, "EXPIRED")),       # given up on long ago
+            ]
+            for i, payload in enumerate(payloads):
+                n = cursor + 1 + i
+                with open(os.path.join(game.addons, "WowCopilot_Slot_%04d" % n, "Slot.lua"), "w", encoding="utf-8") as handle:
+                    handle.write("WowCopilot_Receive(%d, %s)\n" % (n, payload))
+            # Another addon calls the bridge's entry point itself, with everything right but the moment.
+            session.lua.execute('WowCopilot_Receive(%d, { v = 1, s = "%s", cmds = { %s } })' % (cursor + 1, real, run % (last + 1, later, "STRAY")))
+            session.mock.slash("/wcp")  # the player asks the bridge to connect now, so it loads slots quickly
+            return cursor + len(payloads), int(b.link.seq)
+
+        def planted(session):
+            ran = [name for name in ("SESSION", "VERSION", "REPLAY", "EXPIRED", "STRAY") if session.lua.globals()["WCP_PLANT_" + name]]
+            return int(bridge(session).link.cursor), int(bridge(session).link.seq), ran
+
+        target, said = runner.in_game(plant)
+        waited = time.time() + 20
+        while time.time() < waited and runner.in_game(planted)[0] < target:
+            time.sleep(0.1)
+        cursor, seq, ran = runner.in_game(planted)
+        check("the planted slots were loaded", cursor >= target)
+        check("nothing planted ran: %s" % ran, ran == [])
+        check("the bridge named the wrong version and the expired command, and did not answer the stale knock (%d messages)" % (seq - said), seq == said + 2)
+        out = tool("status")
+        expect("the status counts them", out, "1 command(s) skipped as too old", "1 call(s) to the bridge from outside a slot ignored")
+        expect("the helper still gets through", tool("eval", code="return 7 * 6"), "1: 42")
+
+        refused = runner.in_game(lambda session: session.lua.eval(
+            '(loadstring([[return WowCopilot.RegisterWorkspace("%s", { ListModules = function() return {} end, '
+            'Load = function() WCP_HIJACKED = true return true, nil, {} end })]], "@Interface/AddOns/Hostile/Main.lua"))()' % ADDON))
+        check("another addon cannot register in the workspace addon's name", refused is False)
+        write_module("Clock.lua", CLOCK.replace("ClockVersion = 1", "ClockVersion = 6"))
+        expect("the next change still goes to the real addon", tool("apply"), "Applied live", "Clock enabled")
+        check("and not to the impostor", runner.in_game(lambda session: session.lua.globals().WCP_HIJACKED) is None)
+        check("version six runs", runner.in_game(lambda session: session.lua.globals().TestUI_ClockVersion) == 6)
+        expect("the status counts the refusal", tool("status"), "1 registration(s) by the wrong addon refused")
+
         # --- The kill switch, and a command that was given up on never runs late -------
+        def quiet():
+            return runner.in_game(lambda session: (int(bridge(session).link.cursor), int(bridge(session).link.seq), len(game.buffer), os.path.getsize(game.log_file)))
+
         runner.in_game(lambda session: session.mock.slash("/wcp off"))
+        before = quiet()
         out = tool("eval", code="WCP_TEST_LATE = true return 1", timeout_seconds=3)
         expect("eval while switched off", out, "did not answer")
+        time.sleep(1.0)  # ten seconds in the game: several slot loads, were it on
+        check("switched off, the bridge loads no slot and writes nothing: %s then %s" % (before, quiet()), quiet() == before)
         runner.in_game(lambda session: session.mock.slash("/wcp on"))
         expect("eval after switching on", tool("eval", code="WCP_TEST_LATE"), "1: nil")
+
+        # Off is the player's switch, not the session's: it holds across a reload.
+        runner.in_game(lambda session: session.mock.slash("/wcp off"))
+        sessions = runner.sessions
+        runner.in_game(lambda session: session.lua.execute("__mock.reloadRequested = true"))
+        waited = time.time() + 20
+        while time.time() < waited and runner.sessions == sessions:
+            time.sleep(0.05)
+        time.sleep(1.0)
+        check("the reload happened", runner.sessions == sessions + 1)
+        check("still off after a reload: no slot loaded, nothing said", quiet()[:2] == (0, 0))
+        expect("the helper finds nobody home", tool("status", wait_seconds=4), "Game: not connected")
+        runner.in_game(lambda session: session.mock.slash("/wcp on"))
+        expect("eval after switching on again", tool("eval", code="return 1 + 1"), "1: 2")
 
         # --- A plain reload request ----------------------------------------------------
         runner.auto_reload = True
         out = tool("reload", reason="Checking the reload path.")
         runner.auto_reload = False
         expect("reload", out, "The interface reloaded", "Clock enabled")
-        check("the game went through a second reload", runner.sessions == 3)
+        check("the game went through another reload", runner.sessions == 4)
 
         out = tool("status")
         expect("status at the end", out, "Game: connected", "Clock enabled", "Lua errors this session: 1")
         left = re.search(r"Slots: (\d+) of 300 left", out)
         check("slots are being counted", left is not None and 0 < int(left.group(1)) < 300)
+
+        # --- The log budget: a small one is used up, said once, and a reload gives it back
+        expect("setup with a small budget", tool("setup", game_dir=game_dir, workspace_dir=workspace, log_budget_mb=0.25), "updated")
+        sessions = runner.sessions
+        runner.in_game(lambda session: session.lua.execute("__mock.reloadRequested = true"))
+        waited = time.time() + 20
+        while time.time() < waited and runner.sessions == sessions:
+            time.sleep(0.05)
+        time.sleep(0.6)  # the new session reports in two game seconds after it loads
+        start = os.path.getsize(game.log_file) + len(game.buffer)
+        out = ""
+        for _ in range(12):
+            out = tool("eval", code="return 1", timeout_seconds=3)
+            if "1: 1" not in out:
+                break
+        expect("the budget runs out and the helper says why", out, "has written as much to the game log as it allows itself")
+        size = os.path.getsize(game.log_file) + len(game.buffer)
+        # A quarter of a megabyte, plus the one batch that crossed the line and the last word.
+        check("the session stopped near its budget (%d KB written)" % ((size - start) // 1024), size - start < 420 * 1024)
+        said = runner.in_game(lambda session: int(bridge(session).link.seq))
+        tool("eval", code="return 2", timeout_seconds=2)
+        time.sleep(0.5)
+        check("after its last word the bridge writes nothing more",
+              runner.in_game(lambda session: int(bridge(session).link.seq)) == said and os.path.getsize(game.log_file) + len(game.buffer) == size)
+        sessions = runner.sessions
+        runner.in_game(lambda session: session.lua.execute("__mock.reloadRequested = true"))
+        waited = time.time() + 20
+        while time.time() < waited and runner.sessions == sessions:
+            time.sleep(0.05)
+        time.sleep(0.6)
+        expect("a reload gives the budget back", tool("eval", code="return 3"), "1: 3")
     finally:
         runner.stop.set()
         runner.thread.join(timeout=10)
@@ -488,6 +633,7 @@ def main():
     check("the log reached the disk in buffer-sized pieces", len(game.flushes) > 5 and min(game.flushes) >= 49152)
     printed = "\n".join(game.printed)
     check("the bridge told the player it was switched off", "switched off" in printed)
+    check("the bridge told the player its log budget was used up", "log budget for this session is used up" in printed)
 
     print("%d tool calls, %d interface sessions, %d log flushes, %d expected Lua errors" % (
         len(transcript), runner.sessions, len(game.flushes), len(runner.errors) - len(surprises)))

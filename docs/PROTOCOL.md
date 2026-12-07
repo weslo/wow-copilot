@@ -110,8 +110,14 @@ The JSON body:
   `boot`: the `request` id from `Session.lua`, whether this was a `reload`, the Lua `errors`
   raised while loading, and the `workspaces` with their modules.
 - **`reply`**: `id` and `kind` of the command, `ok`, and the command's own fields.
-- **`note`**: `deferred` (a command id) and `why = "combat"`: the command is held until the
-  fight ends.
+- **`note`**: something the helper should know that is not an answer to a command.
+  - `deferred` (a command id) and `why = "combat"`: the command is held until the fight ends.
+    With `dropped = true` it was not kept, and the helper has to send it again later.
+  - `expired` (a command id): the command arrived after its `exp` and was not run.
+  - `budget = "exhausted"` and `megabytes`: the bridge has written its allowance to the log
+    for this session and says nothing more until a reload.
+  - `versionMismatch` and `speaks`: a slot payload carried another protocol version than the
+    bridge speaks. Nothing in it was run. Sent once per session.
 
 ## Commands
 
@@ -120,14 +126,36 @@ The JSON body:
 | `ping` | none | `pong`, `combat`, `remaining` |
 | `status` | none | `status`: build, session, cursor, slots left, combat, error count, counters, workspaces |
 | `errors` | `since`, `limit` | `errors` (id, kind, msg, stack, locals, count, at, combat), `lastId`, `dropped` |
-| `eval` | `code` | `ok`, `results` (each value described as text), `prints`, `ms`; or `error`, `stack`, `stage` |
+| `eval` | `code`, `blocked` (names the code may not look up: `globals`, `members` by namespace, whole `namespaces`) | `ok`, `results` (each value described as text), `prints`, `ms`; or `error`, `stack`, `stage` |
 | `load` | `addon`, `files` (each `file` and `code`), `present` (the module files that exist) | Per file: `ok`, `error`, the `modules` it declared. Also `removed`, `runtime`, `workspaces`, and the `errors` raised meanwhile. |
 | `inspect` | `what` (`frame`, `tree`, `api`, `doc`, `addons`, `cvars`, `focus`, `screen`) and its `name`, `names`, `search`, `depth` or `filter` | The answer, as plain values. Nothing is run; names are only looked up. `doc` loads the client's own API documentation on first use. |
 | `screenshot` | `format` (`tga` for one the helper can cut), `frame` | Sent after the client reports the file written: `ok`, `format`, `original` (the player's setting, put back), `physical`, and the frame's `rect`. |
 | `reload` | `reason` | `shown`. The bridge shows a button; only the player's click reloads. |
 
-An `eval`, `load`, `inspect` or `screenshot` that arrives during combat is held, announced with
-a `note`, and run when `PLAYER_REGEN_ENABLED` fires.
+Nothing is changed or looked at during combat. An `eval` or `load` that arrives then is held,
+announced with a `note`, and run when `PLAYER_REGEN_ENABLED` fires (at most 20 wait at once).
+An `inspect` or `screenshot` is dropped with a `note`, and the helper asks again afterwards.
+`ping`, `status`, `errors` and `reload` are answered at any time.
+
+### What an eval may not reach
+
+The helper checks the text of an `eval` before sending it (`server/lib/sidefx.mjs`) and sends
+along the names of every function that acts beyond the interface. The bridge runs the code in
+an environment that refuses to hand those names out, also through `_G` or a name put together
+at run time, so `_G["Send" .. "ChatMessage"]` fails the same way `SendChatMessage` would have
+been stopped by the helper. With the player's agreement the list shrinks to what is never
+allowed: gameplay actions, and functions that run text as code. This is a second guard rail,
+not a sandbox: it does not see what a frame's own methods and scripts do. [SECURITY.md](../SECURITY.md)
+says what that leaves open.
+
+### Who the bridge listens to
+
+A slot file calls the global `WowCopilot_Receive(n, payload)`. The bridge hears it only while
+it is loading slot `n` itself; a call at any other time is counted and ignored. A payload is
+acted on only if it carries the bridge's protocol version and, for commands, this session's
+id; a command id runs once, ids only go up, and a command older than its `exp` is skipped.
+None of this is authentication. Other addons share the game's Lua environment and can read the
+session id from the log, so the bridge cannot tell a determined addon from the helper.
 
 ### Replacing a module live
 
@@ -153,8 +181,10 @@ player's own format is something else, so the file can only be its own.
 `Config.lua`, written by setup:
 
 ```lua
-WowCopilotConfig = { v = 1, install = "0123abcd", ring = 1000 }
+WowCopilotConfig = { v = 1, install = "0123abcd", ring = 1000, budgetMB = 200 }
 ```
+
+`budgetMB` is how much the bridge may write to the log in one interface session.
 
 `Session.lua`, written whenever a tool uses the game:
 

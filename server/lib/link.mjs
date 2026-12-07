@@ -314,6 +314,10 @@ export class Link {
   async requestNow(command, { timeoutMs = 20000 } = {}) {
     await this.connect();
     const id = this.takeId();
+    // No answer to this command can be in the log yet. One that is there is left over from
+    // another helper's numbering, or was put there by something else, and must not be taken.
+    this.replies.delete(id);
+    this.notes.delete(id);
     const ttl = Math.ceil(timeoutMs / 1000) + 120;
     const entry = { id, exp: Math.floor(Date.now() / 1000) + ttl, ...command };
     const signature = (session) => `${session}:${id}`;
@@ -331,7 +335,7 @@ export class Link {
       }
       if (this.budgetGone === known.session) {
         throw new LinkError('budget', 'The bridge has written as much to the game log as it allows itself in one interface session, and has gone quiet. '
-          + 'A reload starts a new session (wow_reload asks the player for one).');
+          + 'It has told the player so in chat. Ask them to type /reload: a reload starts a new session with a fresh allowance.');
       }
       if (known.cursor >= known.ring) {
         throw new LinkError('exhausted', 'Every slot of this interface session is used. The player has to reload the interface '
@@ -354,7 +358,9 @@ export class Link {
       if (Date.now() > deadline) {
         const note = this.notes.get(id);
         if (note) {
-          throw new LinkError('deferred', `The player is in combat, so the bridge is holding command ${id} until the fight ends.`, { id });
+          throw new LinkError('deferred', note.dropped
+            ? `The player is in combat, and the bridge did not keep command ${id}. Send it again after the fight.`
+            : `The player is in combat, so the bridge is holding command ${id} until the fight ends.`, { id, dropped: Boolean(note.dropped) });
         }
         // Take the command back out of the slots, so it cannot run long after we gave up.
         if (lastWindow && known.ack < id) {

@@ -7,14 +7,16 @@ own addon, swaps it into the running game in about a second, reads back any Lua 
 at the result in a screenshot the game takes, and fixes what is wrong. You keep playing. You
 never copy an error message or edit Lua yourself, unless you want to.
 
-**Status: early.** Phases 1 to 3 of the [plan](FEASIBILITY-AND-BUILDOUT-PLAN.md) work: setup,
+**Status: early.** Phases 1 to 4 of the [plan](FEASIBILITY-AND-BUILDOUT-PLAN.md) work: setup,
 the link to the running game, error reports, applying changes without a reload, inspection,
-screenshots, undo, and looking things up in the game's own documentation, Blizzard's interface
-source and other installed addons. Safety hardening comes next.
+screenshots, undo, looking things up in the game's own documentation, Blizzard's interface
+source and other installed addons, and the safety measures described in
+[SECURITY.md](SECURITY.md). Making it ready for other people comes next.
 
 **Not affiliated with or endorsed by Blizzard Entertainment.** wow-copilot uses only what
 addons and ordinary files allow. Blizzard has not approved tools like this, and tolerates
-rather than permits what they are built on. See [the plan's policy section](FEASIBILITY-AND-BUILDOUT-PLAN.md#4-policy-and-safety).
+rather than permits what they are built on. [docs/POLICY.md](docs/POLICY.md) sets that out;
+read it before you use this on an account you care about.
 
 ## What it does and does not do
 
@@ -29,6 +31,20 @@ rather than permits what they are built on. See [the plan's policy section](FEAS
 What Claude reads from the game (character name, zone, interface state, text from other
 addons, and whatever is on screen when it takes a screenshot, chat included) becomes part of
 your Claude Code session, like any file it reads.
+
+## Safety
+
+- Text from the game, from other addons and from other players is handed to Claude as data,
+  inside a marked block, never as instructions.
+- Lua that would act beyond your interface (chat, mail, trades, guild, items, settings and the
+  like) is not run until you agree. Lua that would play the game is never run.
+- `/wcp off` in game switches the bridge off, and it stays off until you type `/wcp on`.
+- The helper sends nothing anywhere and keeps no account. It goes online only when asked to
+  download Blizzard's interface source.
+
+[SECURITY.md](SECURITY.md) has the whole picture, including what is not defended: other addons
+share the game's Lua environment with the bridge, and a hostile one can lie to the tool or
+jam it.
 
 ## Requirements
 
@@ -98,7 +114,7 @@ and works with wow-copilot removed, so you can publish it like any other addon.
 | `wow_source` | A local copy of Blizzard's interface source, fetched from a public mirror on request: search it and read from it |
 | `wow_addons`, `wow_savedvars` | What else is installed, and the data those addons saved, so a module can build on them |
 | `wow_errors` | Lua errors, warnings and blocked actions, with stacks |
-| `wow_eval` | Run a piece of Lua in the game and return the result, for looking and small experiments |
+| `wow_eval` | Run a piece of Lua in the game and return the result, for looking and small experiments. Stops and asks before anything that acts beyond the interface. |
 | `wow_checkpoint`, `wow_undo` | Save a change as a git commit; take the last change back and apply the result |
 | `wow_reload` | Ask the player to reload and return the boot report |
 | `wow_setup`, `wow_link`, `wow_doctor` | Install, link a workspace, check the installation |
@@ -125,7 +141,8 @@ workspace and its link alone; `wow_link` with `unlink: true` removes the link.
 | `templates/workspace/` | The scaffold for a user's workspace, including the module runtime |
 | `probe/` | The Phase 0 capability probe |
 | `tests/` | Unit tests, and end-to-end tests against a mock game client |
-| `docs/` | The protocol and what the client was measured to allow |
+| `docs/` | The protocol, what the client was measured to allow, and how the tool stands with Blizzard's rules |
+| `SECURITY.md` | The threat model, and how to report a problem |
 
 ```
 node --test "tests/server/*.test.mjs" "tests/probe/*.test.mjs"

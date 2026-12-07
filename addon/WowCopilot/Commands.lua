@@ -20,7 +20,12 @@ local L = B.link
 local C = { deferred = {}, LATER = {} }
 B.commands = C
 
-local WAITS_FOR_COMBAT = { eval = true, load = true, inspect = true, screenshot = true }
+-- Nothing is changed and nothing is looked at during a fight. Code and modules wait and run
+-- when the fight ends. Questions and screenshots are dropped: the helper asks again later,
+-- and a picture nobody is waiting for should not appear in the player's Screenshots folder.
+local WAITS_FOR_COMBAT = { eval = true, load = true }
+local NOT_IN_COMBAT = { inspect = true, screenshot = true }
+local MAX_WAITING = 20
 
 ---------------------------------------------------------------------------
 -- Describing Lua values as text
@@ -151,10 +156,13 @@ local function guard(blocked, env)
         for _, name in ipairs(type(names) == "table" and names or {}) do members[space][name] = true end
     end
     local function refuse(name)
-        return function()
+        local function stop()
             B.count("blockedCalls")
             error("wow-copilot blocked " .. name .. ": it acts beyond the interface, and the player has not agreed to that", 2)
         end
+        -- A blocked table (SlashCmdList, say) refuses to be read, written or called.
+        if type(_G[name]) == "table" then return setmetatable({}, { __index = stop, __newindex = stop, __call = stop }) end
+        return stop
     end
     local proxies = {}
     local function proxy(space, real)
@@ -330,9 +338,10 @@ local function execute(cmd)
 end
 
 function C.run(cmd)
-    if WAITS_FOR_COMBAT[cmd.kind] and B.inCombat() then
-        C.deferred[#C.deferred + 1] = cmd
-        L.send("note", { deferred = cmd.id, why = "combat" })
+    if B.inCombat() and (WAITS_FOR_COMBAT[cmd.kind] or NOT_IN_COMBAT[cmd.kind]) then
+        local waits = WAITS_FOR_COMBAT[cmd.kind] and #C.deferred < MAX_WAITING
+        if waits then C.deferred[#C.deferred + 1] = cmd end
+        L.send("note", { deferred = cmd.id, why = "combat", dropped = (not waits) or nil })
         return
     end
     execute(cmd)

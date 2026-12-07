@@ -146,6 +146,12 @@ end
 
 -- Every slot file calls this, with its own number and whatever the helper put in it.
 function WowCopilot_Receive(n, payload)
+    -- Only the slot that is being loaded right now is heard. A call at any other time does
+    -- not come from a slot file.
+    if n ~= L.expecting then
+        B.count("strayCalls")
+        return
+    end
     L.inbox[#L.inbox + 1] = { n = n, payload = payload }
 end
 
@@ -193,8 +199,10 @@ local function handle(payload)
             touch()
             if L.state ~= "active" then L.state = "active" end
             if type(cmd.exp) == "number" and time() > cmd.exp then
-                -- The helper stopped waiting for this one long ago. Running it now would surprise everyone.
+                -- The helper stopped waiting for this one long ago. Running it now would surprise
+                -- everyone. Saying so tells the helper which command number is used up.
                 B.count("expired")
+                L.send("note", { expired = cmd.id })
             else
                 B.commands.run(cmd)
             end
@@ -216,7 +224,9 @@ function L.poll()
     local n = L.cursor
     local combat, lowFps = B.inCombat(), lowFrameRate()
     local before = #L.inbox
+    L.expecting = n
     local ok, loaded, reason = pcall(LoadAddOnFn, slotName(n))
+    L.expecting = nil
     local item = L.inbox[before + 1]
     for i = #L.inbox, before + 1, -1 do L.inbox[i] = nil end
     local ran = item ~= nil and item.n == n

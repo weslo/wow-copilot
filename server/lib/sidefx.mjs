@@ -2,13 +2,15 @@
 // other players, on the character's belongings, or on settings?
 //
 // This is a guard rail, not a sandbox. It reads the text, so code that builds a function name
-// at run time gets past it. What it catches is the ordinary case of a snippet that would send
-// chat, mail, trades or invites, spend or delete things, or change settings, so that Claude
-// stops and asks the player first.
+// at run time gets past it; the bridge then refuses the same names when the code looks them
+// up (blockedNames below). What the two catch is a snippet that would send chat, mail, trades
+// or invites, spend or delete things, or change settings, so that Claude stops and asks the
+// player first. What neither can see is what a frame's own methods and scripts go on to do.
 
 const RULES = [
   ['chat', 'sends chat, whispers, emotes or addon messages',
     ['SendChatMessage', 'SendAddonMessage', 'SendAddonMessageLogged', 'BNSendWhisper', 'BNSendGameData', 'DoEmote', 'C_Club.SendMessage', 'ChatEdit_SendText',
+      'ChatEdit_OnEnterPressed', 'ChatEdit_ParseText',
       'C_ChatInfo.SendChatMessage', 'C_ChatInfo.SendAddonMessage', 'C_ChatInfo.SendAddonMessageLogged']],
   ['mail', 'sends, takes from or deletes mail',
     ['SendMail', 'TakeInboxItem', 'TakeInboxMoney', 'DeleteInboxItem', 'ReturnInboxItem', 'AutoLootMailItem']],
@@ -48,9 +50,17 @@ const RULES = [
     ['SetCVar', 'C_CVar.SetCVar', 'C_CVar.RegisterCVar', 'ConsoleExec', 'C_AddOns.EnableAddOn', 'C_AddOns.DisableAddOn',
       'C_AddOns.DisableAllAddOns', 'C_AddOns.EnableAllAddOns', 'EnableAddOn', 'DisableAddOn', 'C_EditMode.SaveLayouts', 'C_EditMode.SetActiveLayout', 'RestartGx']],
   ['dynamic', 'runs code that is put together while it runs, which this check cannot read',
-    ['loadstring', 'RunScript', 'getfenv', 'setfenv', 'getglobal', 'setglobal', 'forceinsecure']],
+    ['loadstring', 'loadstring_untainted', 'RunScript', 'getfenv', 'setfenv', 'getglobal', 'setglobal', 'securecall', 'forceinsecure']],
+  ['slash', 'runs a slash command, which can do most of the above',
+    ['SlashCmdList', 'hash_SlashCmdList']],
   ['session', 'reloads, logs out or quits (use wow_reload to ask the player for a reload)',
     ['ReloadUI', 'C_UI.Reload', 'UIReload', 'Logout', 'Quit', 'ForceQuit', 'ForceLogout', 'CancelLogout']],
+];
+
+// Things that are a way of writing, not a name. Only the text check can see these: the bridge's
+// guard looks at global names, and a method of a frame is not one.
+const PATTERNS = [
+  ['clicks', 'clicks a button as the player would, which can confirm whatever that button confirms', 'Click()', /[:.]\s*Click\s*\(/],
 ];
 
 /** Matches the name as a whole identifier, also when written with `:` or reached through _G. */
@@ -92,6 +102,9 @@ export function checkSideEffects(code) {
   for (const [category, what, names] of RULES) {
     const hits = names.filter((name) => mentions(code, name));
     if (hits.length > 0) found.push({ category, what, names: hits });
+  }
+  for (const [category, what, label, pattern] of PATTERNS) {
+    if (pattern.test(code)) found.push({ category, what, names: [label] });
   }
   return found;
 }

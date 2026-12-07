@@ -51,7 +51,7 @@ export function fetchSource(dir, { url = MIRROR.url, branch = MIRROR.branches.fo
   if (before.origin !== url) throw new Error(`${dir} is a copy of ${before.origin}, not of ${url}. It was left alone.`);
   const fetched = git(dir, 'fetch', '--quiet', '--depth', '1', 'origin', branch);
   if (!fetched.ok) throw new Error(`The update failed: ${fetched.err || fetched.out}`);
-  const reset = git(dir, 'reset', '--quiet', '--hard', 'FETCH_HEAD');
+  const reset = git(dir, '-c', 'core.symlinks=false', 'reset', '--quiet', '--hard', 'FETCH_HEAD');
   if (!reset.ok) throw new Error(`The update failed: ${reset.err || reset.out}`);
   const after = sourceStatus(dir);
   return { ...after, updated: after.commit !== before.commit, first: false };

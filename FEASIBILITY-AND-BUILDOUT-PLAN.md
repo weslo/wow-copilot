@@ -262,7 +262,8 @@ One repo serves as both plugin and marketplace, so installation is two commands
 skills/         live-build loop, game knowledge, safety rules
 commands/       setup, doctor, publish
 hooks/          lint Lua after edits, record "apply pending"
-.mcp.json       launches the bundled server
+.claude-plugin/plugin.json also names the bundled server (not a root .mcp.json: Claude Code
+                would read that as a project setting when the repo itself is opened)
 server/         TypeScript MCP server, bundled to one JS file, no native modules
 addon/bridge/   the WowCopilot bridge addon, in Lua (dev harness only)
 addon/slot/     template for the load-on-demand slots

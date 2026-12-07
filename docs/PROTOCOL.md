@@ -1,0 +1,151 @@
+# How the helper and the bridge talk
+
+Version 1. The **helper** is the Node program outside the game (`server/`). The **bridge** is
+the addon inside it (`addon/WowCopilot`). They share no connection: everything goes through
+ordinary files. The reasons for each choice are the measurements in
+[CAPABILITIES-forever-71309.md](CAPABILITIES-forever-71309.md).
+
+```
+helper ── writes Lua ──► AddOns\WowCopilot_Slot_NNNN\Slot.lua ──► bridge loads the slot
+helper ◄─ follows ────── Logs\General.log ◄────────────────────── bridge logs its answer
+helper ── writes ──────► AddOns\WowCopilot\Session.lua ─────────► bridge reads it at each load
+helper ◄─ reads ──────── WTF\...\SavedVariables\WowCopilot.lua ◄─ game writes it at logout and reload
+```
+
+## Sessions and ids
+
+| Id | Made by | Meaning |
+|---|---|---|
+| Session | Bridge, at every login and reload | 8 hex digits naming one interface session |
+| Command id | Helper | A whole number that only goes up. The bridge runs each id once per session. |
+| Sequence | Bridge | Numbers its own messages within a session |
+| Install id | Setup | 8 hex digits naming one installation; in `Config.lua` |
+
+## Into the game: slots
+
+The ring is a set of load-on-demand addons, `WowCopilot_Slot_0001` to `WowCopilot_Slot_NNNN`
+(1,000 by default). Each holds one file, `Slot.lua`. The bridge loads them in order with
+`C_AddOns.LoadAddOn`, one per timer tick. A slot can be loaded once per session, and a reload
+gives the whole ring back.
+
+A slot file is one call:
+
+```lua
+WowCopilot_Receive(12)                                             -- nothing waiting
+WowCopilot_Receive(12, { v = 1, knock = "9f3a2c11", wall = 1800000000 })
+WowCopilot_Receive(12, { v = 1, s = "4dd10052", cmds = { { id = 7, exp = 1800000120, kind = "eval", code = "..." } } })
+```
+
+- **Nothing waiting.** The call still happens, so the bridge can count that the slot loaded.
+- **A knock** asks the bridge to say hello. The helper sends one when it does not know the
+  current session. `wall` is the time it was written; the bridge ignores a knock more than 180
+  seconds old, one it has answered before, and one written before its own last hello.
+- **Commands** carry the session they are meant for. The bridge ignores a batch for another
+  session, a command id it has already run, and a command past its `exp` time.
+
+### Which slot?
+
+The bridge cannot see whether a slot holds something without loading it, and the helper
+cannot see which slot the bridge loads next. So:
+
+- Every message from the bridge carries its cursor, the number of slots loaded so far.
+- The helper knows the bridge's timing and works out the most slots it can have loaded since
+  that message. It writes the command into every slot from the cursor up to that bound, plus
+  three, and extends the range as time passes.
+- The bridge runs the command from whichever of those slots it loads first, and ignores the
+  copies in the others because the id is no longer new.
+- If the helper gives up waiting, it puts "nothing waiting" back into those slots, so the
+  command cannot run late.
+
+For a knock the helper knows nothing about the cursor, so it writes the knock into every slot.
+
+### Timing
+
+| Idle for | The bridge loads a slot every |
+|---|---|
+| Less than 10 s | 0.5 s |
+| Less than 90 s | 2 s |
+| Less than 10 min | 10 s |
+| Longer, or no helper seen yet | 30 s |
+
+"Idle" restarts whenever the bridge sends a message or receives a new command. When a tenth
+of the ring is left (at most 100 slots), idle checks stop and only an active conversation
+uses slots. The player can type `/wcp` to make the bridge say hello at once.
+
+## Out of the game: the log
+
+The bridge writes with `C_Log.LogMessage`. A message is JSON, hex-encoded, split into lines:
+
+```
+WCP2 <session> <sequence> <part>/<parts> <up to 3800 hex digits> <adler32 of the JSON, 8 hex digits>
+```
+
+The client writes its log buffer to disk only when it holds 48 KiB, so after the messages of
+one frame the bridge writes 13 filler lines of 4,000 bytes (`WCPF000...`). Lines stay under
+4,000 bytes because the client cuts them at 4,089.
+
+The JSON body:
+
+| Field | Meaning |
+|---|---|
+| `v` | Protocol version, 1 |
+| `t` | `hello`, `reply` or `note` |
+| `s`, `q` | Session and sequence |
+| `c` | Cursor: slots loaded so far this session |
+| `a` | Highest command id run this session |
+| `e` | Time on the game's clock, seconds since 1970 |
+| `d` | The content, below |
+
+- **`hello`**: `why` (`boot`, `knock` or `user`), `bridge` (version), `install`, `ring`,
+  `schedule`, `dormant`, `reserve`, `combat`, `build`. With `why = "boot"` it also carries
+  `boot`: the `request` id from `Session.lua`, whether this was a `reload`, the Lua `errors`
+  raised while loading, and the `workspaces` with their modules.
+- **`reply`**: `id` and `kind` of the command, `ok`, and the command's own fields.
+- **`note`**: `deferred` (a command id) and `why = "combat"`: the command is held until the
+  fight ends.
+
+## Commands
+
+| Kind | Fields | Reply |
+|---|---|---|
+| `ping` | none | `pong`, `combat`, `remaining` |
+| `status` | none | `status`: build, session, cursor, slots left, combat, error count, counters, workspaces |
+| `errors` | `since`, `limit` | `errors` (id, kind, msg, stack, locals, count, at, combat), `lastId`, `dropped` |
+| `eval` | `code` | `ok`, `results` (each value described as text), `prints`, `ms`; or `error`, `stack`, `stage` |
+| `reload` | `reason` | `shown`. The bridge shows a button; only the player's click reloads. |
+
+An `eval` that arrives during combat is held, announced with a `note`, and run when
+`PLAYER_REGEN_ENABLED` fires.
+
+## Files the helper writes for the bridge
+
+`Config.lua`, written by setup:
+
+```lua
+WowCopilotConfig = { v = 1, install = "0123abcd", ring = 1000 }
+```
+
+`Session.lua`, written whenever a tool uses the game:
+
+```lua
+WowCopilotSession = { v = 1, server = "9c2e11aa", wall = 1800000000, expectBoot = 12 }
+```
+
+The bridge reads it once per load. If `wall` is less than 15 minutes old, a helper is in use:
+the bridge sends its boot report two seconds after entering the world and starts at the fast
+timing. Otherwise it stays quiet and checks a slot every 30 seconds.
+
+## What the saved file is for
+
+The bridge keeps its last 30 errors, the id of its last session and its counters in
+`WowCopilotDB`. The helper uses the file two ways: its change time tells that a session has
+ended, and `wow_errors` falls back to it when the game does not answer.
+
+## Limits of this version
+
+- A slot is used up by every check, whether or not anything was waiting.
+- The first message after a quiet spell waits for the next idle check, up to 30 seconds.
+- Other addons share the game's Lua environment. They could call `WowCopilot_Receive`
+  themselves or read what the bridge receives. The helper therefore treats everything from the
+  game as untrusted data, and nothing the game sends can start a command.
+- A reply costs about 52 KB of log. The bridge stops sending after 200 MB in one session.

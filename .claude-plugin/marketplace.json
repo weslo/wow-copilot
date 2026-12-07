@@ -1,0 +1,14 @@
+{
+  "name": "wow-copilot",
+  "description": "The wow-copilot plugin: build a World of Warcraft: Forever interface by talking to Claude Code.",
+  "owner": {
+    "name": "Wes Rockholz"
+  },
+  "plugins": [
+    {
+      "name": "wow-copilot",
+      "source": "./",
+      "description": "Build your World of Warcraft: Forever interface by talking to Claude Code."
+    }
+  ]
+}

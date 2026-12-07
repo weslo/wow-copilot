@@ -1,0 +1,271 @@
+// Unit tests for the helper: node --test "tests/server/*.test.mjs"
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import * as addons from '../../server/lib/addons.mjs';
+import { interfaceFromVersion, normalizeGameDir, readBuildInfo } from '../../server/lib/game.mjs';
+import { acquireLock } from '../../server/lib/home.mjs';
+import { Link, LinkError, estimatePolls, pollInterval } from '../../server/lib/link.mjs';
+import { checkSideEffects } from '../../server/lib/sidefx.mjs';
+import { adler32 } from '../../server/lib/wire.mjs';
+import * as workspace from '../../server/lib/workspace.mjs';
+
+const ROOT = path.join(import.meta.dirname, '..', '..');
+const BRIDGE_SOURCE = path.join(ROOT, 'addon', addons.BRIDGE);
+const TEMPLATE = path.join(ROOT, 'templates', 'workspace');
+const INSTALL = { ring: 50, interfaceVersion: 16001, installId: '0123abcd' };
+
+function temp(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function fakeGame() {
+  const base = temp('wcp-unit-');
+  const game = path.join(base, 'World of Warcraft', '_forever_');
+  fs.mkdirSync(path.join(game, 'Interface', 'AddOns'), { recursive: true });
+  fs.mkdirSync(path.join(game, 'Logs'), { recursive: true });
+  fs.mkdirSync(path.join(game, 'WTF', 'Account', 'TEST', 'SavedVariables'), { recursive: true });
+  fs.writeFileSync(path.join(base, 'World of Warcraft', '.build.info'),
+    'Branch!STRING:0|Active!DEC:1|Version!STRING:0|Product!STRING:0\nus|1|12.0.5.60000|wow\nus|1|1.60.1.71309|wowf\n');
+  return game;
+}
+
+/** A log line as the bridge would write it. */
+function frame(session, seq, body) {
+  const json = JSON.stringify({ v: 1, s: session, q: seq, ...body });
+  const now = new Date();
+  const stamp = `${now.getMonth() + 1}/${now.getDate()} ${now.toTimeString().slice(0, 8)}.${String(now.getMilliseconds()).padStart(3, '0')}`;
+  return `${stamp}  [N][Lua] WCP2 ${session} ${seq} 1/1 ${Buffer.from(json).toString('hex')} ${adler32(Buffer.from(json))}\n`;
+}
+
+const hello = (session, cursor = 0) => frame(session, 1, {
+  t: 'hello', c: cursor, a: 0, d: { why: 'knock', ring: 50, schedule: [[10, 0.5], [90, 2], [600, 10]], dormant: 30, reserve: 5 },
+});
+
+test('the game version gives the interface number', () => {
+  assert.equal(interfaceFromVersion('1.60.1.71309'), 16001);
+  assert.equal(interfaceFromVersion('12.0.5.60000'), 120005);
+  assert.equal(interfaceFromVersion('nonsense'), null);
+  const game = fakeGame();
+  assert.deepEqual(readBuildInfo(game), { version: '1.60.1.71309', build: 71309, interface: 16001 });
+  assert.equal(normalizeGameDir(path.dirname(game)), game, 'the folder above the flavour folder is accepted');
+});
+
+test('install writes only its own folders and uninstall removes only those', () => {
+  const game = fakeGame();
+  const dir = path.join(game, 'Interface', 'AddOns');
+  fs.mkdirSync(path.join(dir, 'OtherAddon'));
+  fs.writeFileSync(path.join(dir, 'OtherAddon', 'OtherAddon.toc'), '## Interface: 16001\n');
+  const result = addons.installBridge(game, BRIDGE_SOURCE, INSTALL);
+  assert.equal(result.folders, 51);
+  assert.match(fs.readFileSync(path.join(dir, 'WowCopilot', 'Config.lua'), 'utf8'), /install = "0123abcd", ring = 50/);
+  assert.equal(fs.readFileSync(path.join(dir, 'WowCopilot_Slot_0007', 'Slot.lua'), 'utf8'), addons.emptySlotLua(7));
+  assert.deepEqual(addons.installedBridge(game), { installed: true, version: addons.shippedBridgeVersion(BRIDGE_SOURCE), interface: 16001, install: '0123abcd', ring: 50, slots: 50 });
+  // A smaller ring removes the slots that are no longer part of it.
+  assert.throws(() => addons.installBridge(game, BRIDGE_SOURCE, { ...INSTALL, ring: 10 }), /ring size must be/);
+  const removed = addons.uninstallBridge(game);
+  assert.equal(removed.removed.length, 51);
+  assert.deepEqual(fs.readdirSync(dir), ['OtherAddon']);
+});
+
+test('a folder with a wow-copilot name but without its marker is never touched', () => {
+  const game = fakeGame();
+  const dir = path.join(game, 'Interface', 'AddOns');
+  const foreign = path.join(dir, 'WowCopilot_Slot_0003');
+  fs.mkdirSync(foreign);
+  fs.writeFileSync(path.join(foreign, 'keep.txt'), 'mine');
+  assert.throws(() => addons.installBridge(game, BRIDGE_SOURCE, INSTALL), /not its own; nothing was written/);
+  assert.deepEqual(fs.readdirSync(dir), ['WowCopilot_Slot_0003']);
+  assert.deepEqual(addons.uninstallBridge(game), { removed: [], leftAlone: ['WowCopilot_Slot_0003'] });
+  assert.equal(fs.readFileSync(path.join(foreign, 'keep.txt'), 'utf8'), 'mine');
+  assert.throws(() => addons.writeOwnedFile(dir, 'OtherAddon', ['x.lua'], ''), /not wow-copilot's/);
+  assert.throws(() => addons.writeOwnedFile(dir, 'WowCopilot', ['..', 'x.lua'], ''), /unsafe file name/);
+});
+
+test('a link named like the bridge is never followed', () => {
+  const game = fakeGame();
+  const dir = path.join(game, 'Interface', 'AddOns');
+  const target = temp('wcp-target-');
+  fs.writeFileSync(path.join(target, 'WowCopilot.toc'), `## Interface: 16001\n${addons.MARK}bridge\n`);
+  fs.writeFileSync(path.join(target, 'keep.txt'), 'mine');
+  fs.symlinkSync(target, path.join(dir, 'WowCopilot'), process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(addons.ownership(dir, 'WowCopilot').owned, false);
+  assert.throws(() => addons.installBridge(game, BRIDGE_SOURCE, INSTALL), /not its own/);
+  assert.deepEqual(addons.uninstallBridge(game).removed, []);
+  assert.equal(fs.readFileSync(path.join(target, 'keep.txt'), 'utf8'), 'mine');
+});
+
+test('a workspace is created, linked and unlinked without touching anything else', () => {
+  const game = fakeGame();
+  const dir = path.join(game, 'Interface', 'AddOns');
+  const root = path.join(temp('wcp-ws-'), 'my-ui');
+  const made = workspace.scaffold(TEMPLATE, root, { addon: 'My-UI', title: 'My UI', interfaceVersion: 16001 });
+  assert.ok(made.files.includes('.gitignore') && made.files.includes(path.join('My-UI', 'My-UI.toc')));
+  const toc = fs.readFileSync(path.join(root, 'My-UI', 'My-UI.toc'), 'utf8');
+  assert.match(toc, /## Interface: 16001\n## Title: My UI\n/);
+  assert.match(toc, /## SavedVariables: My_UIDB\n/);
+  const runtime = fs.readFileSync(path.join(root, 'My-UI', 'Runtime.lua'), 'utf8');
+  assert.ok(!runtime.includes('{{'), 'every placeholder is filled in');
+  assert.match(runtime, /SLASH_MY_UI1 = "\/myui"/);
+  assert.throws(() => workspace.scaffold(TEMPLATE, root, { addon: 'Other', interfaceVersion: 16001 }), /already a wow-copilot workspace/);
+  assert.throws(() => workspace.scaffold(TEMPLATE, game, { addon: 'Other', interfaceVersion: 16001 }), /not empty/);
+  assert.throws(() => workspace.scaffold(TEMPLATE, path.join(root, 'x'), { addon: 'WowCopilotThing', interfaceVersion: 16001 }), /reserved/);
+
+  const found = workspace.findWorkspace(path.join(root, 'My-UI', 'modules'));
+  assert.equal(found.root, root);
+  assert.deepEqual(addons.linkWorkspace(game, 'My-UI', found.addonDir), { linked: true, already: false });
+  assert.deepEqual(addons.linkWorkspace(game, 'My-UI', found.addonDir), { linked: true, already: true });
+  assert.ok(fs.existsSync(path.join(dir, 'My-UI', 'Runtime.lua')), 'the game sees the workspace files through the link');
+
+  // Something real with the same name is never replaced, and never removed.
+  fs.mkdirSync(path.join(dir, 'Real'));
+  fs.writeFileSync(path.join(dir, 'Real', 'Real.toc'), '');
+  const other = path.join(temp('wcp-ws-'), 'Real');
+  fs.mkdirSync(other);
+  fs.writeFileSync(path.join(other, 'Real.toc'), '');
+  assert.throws(() => addons.linkWorkspace(game, 'Real', other), /already exists and is not a link/);
+  assert.equal(addons.unlinkWorkspace(game, 'Real', other).unlinked, false);
+  assert.ok(fs.existsSync(path.join(dir, 'Real', 'Real.toc')));
+
+  assert.deepEqual(addons.unlinkWorkspace(game, 'My-UI', found.addonDir), { unlinked: true });
+  assert.ok(!fs.existsSync(path.join(dir, 'My-UI')));
+  assert.ok(fs.existsSync(path.join(root, 'My-UI', 'Runtime.lua')), 'removing the link leaves the workspace alone');
+});
+
+test('the TOC follows the modules folder', () => {
+  const root = path.join(temp('wcp-ws-'), 'ui');
+  workspace.scaffold(TEMPLATE, root, { addon: 'UI', interfaceVersion: 16001 });
+  const found = workspace.findWorkspace(root);
+  assert.deepEqual(workspace.syncToc(found), { changed: false, modules: [], added: [], removed: [] });
+  fs.writeFileSync(path.join(found.addonDir, 'modules', 'Clock.lua'), '');
+  fs.mkdirSync(path.join(found.addonDir, 'modules', 'bags'));
+  fs.writeFileSync(path.join(found.addonDir, 'modules', 'bags', 'Sort.lua'), '');
+  fs.writeFileSync(path.join(found.addonDir, 'modules', 'notes.txt'), '');
+  const first = workspace.syncToc(found);
+  assert.deepEqual(first.added, ['modules\\bags\\Sort.lua', 'modules\\Clock.lua']);
+  assert.match(fs.readFileSync(found.toc, 'utf8'), /modules:begin\nmodules\\bags\\Sort\.lua\nmodules\\Clock\.lua\n# wow-copilot:modules:end/);
+  fs.rmSync(path.join(found.addonDir, 'modules', 'Clock.lua'));
+  const second = workspace.syncToc(found);
+  assert.deepEqual([second.changed, second.removed], [true, ['modules\\Clock.lua']]);
+  assert.equal(workspace.syncToc(found).changed, false);
+});
+
+test('side effects are recognised by name', () => {
+  const categories = (code) => checkSideEffects(code).map((f) => f.category);
+  assert.deepEqual(categories('return Minimap:GetHeight(), C_CurrencyInfo.GetCurrencyInfo(1)'), []);
+  assert.deepEqual(categories('SendChatMessage("hi")'), ['chat']);
+  assert.deepEqual(categories('local f = _G["SendMail"]'), ['mail']);
+  assert.deepEqual(categories('C_CVar.SetCVar("x", 1)'), ['settings']);
+  assert.deepEqual(categories('frame:SetBinding("x")'), [], 'a method of something else is not the global');
+  assert.deepEqual(categories('CastSpellByName("x"); C_UI.Reload()'), ['gameplay', 'session']);
+});
+
+test('the slot schedule is estimated from above', () => {
+  assert.equal(estimatePolls(0), 0);
+  assert.equal(estimatePolls(10), 20);
+  assert.equal(estimatePolls(90), 60);
+  assert.equal(estimatePolls(600), 111);
+  assert.equal(estimatePolls(660), 113);
+  assert.deepEqual([pollInterval(5), pollInterval(50), pollInterval(300), pollInterval(1000)], [0.5, 2, 10, 30]);
+});
+
+test('a command is written ahead of the bridge and its reply is read from the log', async () => {
+  const game = fakeGame();
+  const home = temp('wcp-home-');
+  const log = path.join(game, 'Logs', 'General.log');
+  addons.installBridge(game, BRIDGE_SOURCE, INSTALL);
+  fs.writeFileSync(log, '12/6 12:34:56.789  [N][Connection] Client connection initialized\n' + hello('aaaa1111', 4));
+  const link = new Link({ gameDir: game, home });
+  try {
+    const known = await link.connect({ timeoutMs: 500 });
+    assert.deepEqual([known.session, known.cursor, known.ring], ['aaaa1111', 4, 50]);
+
+    // The bridge answers a moment later.
+    setTimeout(() => fs.appendFileSync(log, frame('aaaa1111', 2, { t: 'reply', c: 6, a: 1, d: { id: 1, kind: 'ping', ok: true, pong: true } })), 300);
+    const reply = await link.request({ kind: 'ping' }, { timeoutMs: 3000 });
+    assert.equal(reply.pong, true);
+    const slot = (n) => fs.readFileSync(path.join(game, 'Interface', 'AddOns', addons.slotName(n), 'Slot.lua'), 'utf8');
+    assert.equal(slot(4), addons.emptySlotLua(4), 'a slot the bridge has already loaded is left alone');
+    assert.match(slot(5), /WowCopilot_Receive\(5, \{ \["v"\] = 1, \["s"\] = "aaaa1111", \["cmds"\] = \{ \{ \["id"\] = 1, \["exp"\] = \d+, \["kind"\] = "ping" \} \} \}\)/);
+    assert.match(slot(8), /\["id"\] = 1/, 'the slots after the next one hold the command too');
+
+    // No answer: the command is taken back out, so it cannot run later.
+    await assert.rejects(link.request({ kind: 'eval', code: 'x = 1' }, { timeoutMs: 300 }), (error) => error instanceof LinkError && error.code === 'timeout');
+    assert.equal(slot(7), addons.emptySlotLua(7));
+    assert.ok(!slot(8).includes('x = 1'));
+
+    // A saved file newer than the last message means that session is over.
+    fs.writeFileSync(path.join(game, 'WTF', 'Account', 'TEST', 'SavedVariables', 'WowCopilot.lua'), 'WowCopilotDB = {}\n');
+    fs.utimesSync(path.join(game, 'WTF', 'Account', 'TEST', 'SavedVariables', 'WowCopilot.lua'), new Date(Date.now() + 5000), new Date(Date.now() + 5000));
+    assert.equal(link.known, null);
+  } finally {
+    link.close();
+  }
+});
+
+test('with no word from the game the helper knocks on every slot, then gives up', async () => {
+  const game = fakeGame();
+  const home = temp('wcp-home-');
+  addons.installBridge(game, BRIDGE_SOURCE, INSTALL);
+  const link = new Link({ gameDir: game, home });
+  try {
+    await assert.rejects(link.connect({ timeoutMs: 200 }), (error) => error instanceof LinkError && error.code === 'no-answer');
+    for (const n of [1, 25, 50]) {
+      assert.match(fs.readFileSync(path.join(game, 'Interface', 'AddOns', addons.slotName(n), 'Slot.lua'), 'utf8'), /\["knock"\] = "[0-9a-f]{8}", \["wall"\] = \d+/);
+    }
+  } finally {
+    link.close();
+  }
+  // The lock: a helper that is still running keeps others out; one that is gone does not.
+  const lock = path.join(home, 'lock.json');
+  assert.ok(!fs.existsSync(lock), 'closing the link gives the lock back');
+  fs.writeFileSync(lock, JSON.stringify({ pid: process.ppid, at: Date.now() }));
+  assert.throws(() => acquireLock(home), /already driving the game/);
+  fs.writeFileSync(lock, JSON.stringify({ pid: 2 ** 22 + 12345, at: Date.now() }));
+  acquireLock(home)();
+  assert.ok(!fs.existsSync(lock));
+});
+
+test('the MCP server answers the handshake and runs a tool', async () => {
+  const home = temp('wcp-home-');
+  const server = spawn(process.execPath, [path.join(ROOT, 'server', 'mcp.mjs')], {
+    env: { ...process.env, WOW_COPILOT_HOME: home, CLAUDE_PROJECT_DIR: home }, stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const replies = new Map();
+  let buffered = '';
+  server.stdout.on('data', (chunk) => {
+    buffered += chunk;
+    for (;;) {
+      const end = buffered.indexOf('\n');
+      if (end === -1) break;
+      const message = JSON.parse(buffered.slice(0, end));
+      buffered = buffered.slice(end + 1);
+      replies.get(message.id)?.(message);
+    }
+  });
+  const call = (id, method, params) => new Promise((resolve) => {
+    replies.set(id, resolve);
+    server.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  });
+  try {
+    const init = await call(1, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '0' } });
+    assert.equal(init.result.protocolVersion, '2025-03-26');
+    assert.equal(init.result.serverInfo.name, 'wow-copilot');
+    server.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+    const tools = await call(2, 'tools/list');
+    assert.deepEqual(tools.result.tools.map((t) => t.name).sort(),
+      ['wow_apply', 'wow_doctor', 'wow_errors', 'wow_eval', 'wow_link', 'wow_reload', 'wow_setup', 'wow_status']);
+    for (const tool of tools.result.tools) assert.equal(tool.inputSchema.type, 'object');
+    const status = await call(3, 'tools/call', { name: 'wow_status', arguments: {} });
+    assert.match(status.result.content[0].text, /not set up/);
+    const blocked = await call(4, 'tools/call', { name: 'wow_eval', arguments: { code: 'x = 1' } });
+    assert.equal(blocked.result.isError, true, 'a tool that needs the game says so when nothing is set up');
+    const unknown = await call(5, 'no/such/method');
+    assert.equal(unknown.error.code, -32601);
+  } finally {
+    server.stdin.end();
+  }
+});

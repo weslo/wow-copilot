@@ -13,6 +13,17 @@ export function plain(text) {
   return String(text ?? '').replace(/\|c[0-9a-fA-F]{8}/g, '').replace(/\|r/g, '').replace(/\|T[^|]*\|t/g, '').trim();
 }
 
+/**
+ * An addon folder name as a tool's caller gave it. It becomes part of a path, so it must be
+ * one plain name and cannot steer out of the folder it is looked up in.
+ */
+export function checkFolderName(name) {
+  if (typeof name !== 'string' || !/^[A-Za-z0-9!_][A-Za-z0-9 !_.+'()&-]{0,63}$/.test(name) || name.includes('..')) {
+    throw new Error(`${JSON.stringify(String(name).slice(0, 40))} is not an addon folder name.`);
+  }
+  return name;
+}
+
 /** The TOC the Forever client loads for an addon folder: its own flavour's file first. */
 function pickToc(dir, name) {
   let files;

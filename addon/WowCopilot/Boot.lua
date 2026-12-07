@@ -16,6 +16,21 @@ B.boot = Boot
 --   api.ListModules() -> { { name = "Clock", enabled = true, state = "enabled", error = nil }, ... }
 function WowCopilot.RegisterWorkspace(name, api)
     if type(name) ~= "string" or type(api) ~= "table" then return false end
+    -- An addon may only register itself: the file that calls this has to live in the folder
+    -- of the addon it names. Otherwise any addon could take another one's place and be
+    -- handed its module code.
+    local ok, stack = pcall(debugstack, 2, 6, 0)
+    local caller
+    for line in (ok and type(stack) == "string" and stack or ""):gmatch("[^\n]+") do
+        if not line:find("^%[C%]") and not line:find("WowCopilot/Boot.lua", 1, true) then
+            caller = line:gsub("\\", "/"):lower()
+            break
+        end
+    end
+    if not caller or not caller:find("addons/" .. name:lower() .. "/", 1, true) then
+        B.count("foreignRegistrations")
+        return false
+    end
     if not Boot.registry[name] then table.insert(Boot.order, name) end
     Boot.registry[name] = api
     return true

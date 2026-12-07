@@ -11,6 +11,14 @@ export const WORKSPACE_FILE = 'wow-copilot.json';
 const BEGIN = '# wow-copilot:modules:begin';
 const END = '# wow-copilot:modules:end';
 
+/** The title goes into Lua strings and a TOC line, so it may not be able to end either. */
+function checkTitle(title) {
+  if (typeof title !== 'string' || !/^[^"\\|\u0000-\u001f]{1,60}$/.test(title)) {
+    throw new Error('An addon title may be up to 60 characters, without quotes, backslashes, "|" or line breaks.');
+  }
+  return title;
+}
+
 /** Names derived from the addon's name, for the template. */
 export function templateValues(addon, title, interfaceVersion, slash) {
   const identifier = addon.replace(/[^A-Za-z0-9_]/g, '_');
@@ -18,7 +26,7 @@ export function templateValues(addon, title, interfaceVersion, slash) {
   if (!/^[a-z][a-z0-9]{1,23}$/.test(command)) throw new Error('A slash command must be 2 to 24 letters or digits, starting with a letter.');
   return {
     ADDON: addon,
-    TITLE: title || addon,
+    TITLE: checkTitle(title || addon),
     INTERFACE: String(interfaceVersion),
     DB: `${identifier}DB`,
     SLASH: command,
@@ -165,6 +173,17 @@ export function syncToc(workspace) {
     added: modules.filter((m) => !before.includes(m)),
     removed: before.filter((m) => m !== '' && !modules.includes(m)),
   };
+}
+
+/** Whether the TOC already lists exactly the module files that exist. Changes nothing. */
+export function tocIsCurrent(workspace) {
+  const lines = fs.readFileSync(workspace.toc, 'utf8').split(/\r?\n/);
+  const begin = lines.indexOf(BEGIN);
+  const end = lines.indexOf(END);
+  if (begin === -1 || end < begin) return false;
+  const listed = lines.slice(begin + 1, end);
+  const modules = listModules(workspace);
+  return listed.length === modules.length && listed.every((line, i) => line === modules[i]);
 }
 
 /** A TOC without its module list: what has to stay the same for a change to load without a reload. */

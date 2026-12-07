@@ -40,7 +40,7 @@ async function handle(message) {
       reply({});
       return;
     case 'tools/list':
-      reply({ tools: TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
+      reply({ tools: TOOLS.map(({ name, description, inputSchema, annotations }) => ({ name, description, inputSchema, annotations })) });
       return;
     case 'tools/call': {
       const result = await callTool(context, params?.name, params?.arguments);

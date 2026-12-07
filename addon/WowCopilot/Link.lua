@@ -31,7 +31,7 @@ B.link = L
 L.timing = { first = 1, growth = 1.3, caps = { { 180, 5 }, { 600, 10 } }, dormant = 30 }
 L.quietLoads = 0                    -- slots loaded since the last message in either direction
 L.reserve = math.min(100, math.floor(B.ring / 10)) -- slots kept back from idle polling
-L.budget = 200 * 1024 * 1024        -- log bytes per session before the bridge goes quiet
+L.budget = B.budgetMB * 1024 * 1024 -- log bytes per session before the bridge goes quiet
 
 local CHUNK = 3800                  -- hex digits per log line; the client cuts lines near 4,089 bytes
 local FILLER = "WCPF" .. string.rep("0", 3996)
@@ -86,15 +86,8 @@ function L.flush()
     for _ = 1, FILLER_LINES do rawlog(FILLER) end
 end
 
--- Queues one message. Everything queued in the same frame shares one filler.
-function L.send(kind, data)
-    if L.bytes > L.budget then
-        if not L.overBudget then
-            L.overBudget = true
-            B.say("the log budget for this session is used up; reload to continue.")
-        end
-        return false
-    end
+-- Writes one message to the log. Everything written in the same frame shares one filler.
+local function emit(kind, data)
     L.seq = L.seq + 1
     local json = Json.encode({
         v = B.protocol, t = kind, s = B.session, q = L.seq, c = L.cursor, a = L.lastCommand,
@@ -117,6 +110,21 @@ function L.send(kind, data)
         L.needFlush = true
         B.after(0, L.flush)
     end
+end
+
+-- Sends a message, unless the bridge is switched off or has used up its log budget.
+function L.send(kind, data)
+    if not B.enabled() then return false end
+    if L.bytes > L.budget then
+        if not L.overBudget then
+            L.overBudget = true
+            -- One last word, so the helper can tell the player why the game went quiet.
+            emit("note", { budget = "exhausted", megabytes = math.floor(L.bytes / 1048576) })
+            B.say("the log budget for this session is used up. Reload the interface to continue.")
+        end
+        return false
+    end
+    emit(kind, data)
     return true
 end
 
@@ -157,7 +165,11 @@ end
 
 local function handle(payload)
     if payload.v ~= B.protocol then
-        L.versionMismatch = payload.v
+        -- A helper that speaks another version of the protocol. Say so once, and run nothing.
+        if not L.versionMismatch then
+            L.versionMismatch = payload.v
+            emit("note", { versionMismatch = B.text(payload.v, 20), speaks = B.protocol })
+        end
         return
     end
     if payload.knock ~= nil then

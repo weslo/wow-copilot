@@ -8,7 +8,7 @@
 
 const RULES = [
   ['chat', 'sends chat, whispers, emotes or addon messages',
-    ['SendChatMessage', 'SendAddonMessage', 'SendAddonMessageLogged', 'BNSendWhisper', 'BNSendGameData', 'DoEmote', 'C_Club.SendMessage',
+    ['SendChatMessage', 'SendAddonMessage', 'SendAddonMessageLogged', 'BNSendWhisper', 'BNSendGameData', 'DoEmote', 'C_Club.SendMessage', 'ChatEdit_SendText',
       'C_ChatInfo.SendChatMessage', 'C_ChatInfo.SendAddonMessage', 'C_ChatInfo.SendAddonMessageLogged']],
   ['mail', 'sends, takes from or deletes mail',
     ['SendMail', 'TakeInboxItem', 'TakeInboxMoney', 'DeleteInboxItem', 'ReturnInboxItem', 'AutoLootMailItem']],
@@ -47,6 +47,8 @@ const RULES = [
   ['settings', 'changes game settings or addon enable states',
     ['SetCVar', 'C_CVar.SetCVar', 'C_CVar.RegisterCVar', 'ConsoleExec', 'C_AddOns.EnableAddOn', 'C_AddOns.DisableAddOn',
       'C_AddOns.DisableAllAddOns', 'C_AddOns.EnableAllAddOns', 'EnableAddOn', 'DisableAddOn', 'C_EditMode.SaveLayouts', 'C_EditMode.SetActiveLayout', 'RestartGx']],
+  ['dynamic', 'runs code that is put together while it runs, which this check cannot read',
+    ['loadstring', 'RunScript', 'getfenv', 'setfenv', 'getglobal', 'setglobal', 'forceinsecure']],
   ['session', 'reloads, logs out or quits (use wow_reload to ask the player for a reload)',
     ['ReloadUI', 'C_UI.Reload', 'UIReload', 'Logout', 'Quit', 'ForceQuit', 'ForceLogout', 'CancelLogout']],
 ];
@@ -59,6 +61,29 @@ function mentions(code, name) {
   // _G["Name"], _G.Name and "Name" as a string are how a snippet would reach it indirectly.
   const last = name.split('.').pop().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp(`["']${last}["']`).test(code) || new RegExp(`_G\\.${last}(?![A-Za-z0-9_])`).test(code);
+}
+
+// Never run through eval, whatever the player says: playing for them, and code the check cannot read.
+const NEVER = new Set(['gameplay', 'dynamic']);
+
+/**
+ * The same names in the shape the bridge wants, for its own guard at run time: plain globals,
+ * members of a namespace, and whole namespaces. With the player's agreement to a side effect
+ * only the never-allowed categories stay blocked.
+ */
+export function blockedNames(confirmed) {
+  const out = { globals: [], members: {}, namespaces: [] };
+  for (const [category, , names] of RULES) {
+    if (confirmed && !NEVER.has(category)) continue;
+    for (const name of names) {
+      if (name.endsWith('.')) out.namespaces.push(name.slice(0, -1));
+      else if (name.includes('.')) {
+        const [space, member] = name.split('.');
+        (out.members[space] ||= []).push(member);
+      } else out.globals.push(name);
+    }
+  }
+  return out;
 }
 
 /** Lua comments and string contents are left in: a name inside a string is still a way to call it. */

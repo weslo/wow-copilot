@@ -42,7 +42,8 @@ export function fetchSource(dir, { url = MIRROR.url, branch = MIRROR.branches.fo
   if (before.foreign) throw new Error(`${dir} exists and is not a copy of the interface source. Choose another folder, or move it away.`);
   if (!before.present) {
     fs.mkdirSync(path.dirname(dir), { recursive: true });
-    const clone = git(path.dirname(dir), 'clone', '--quiet', '--depth', '1', '--single-branch', '--branch', branch, url, dir);
+    // No links: a file in someone else's repository must not be able to point outside the copy.
+    const clone = git(path.dirname(dir), '-c', 'core.symlinks=false', 'clone', '--quiet', '--depth', '1', '--single-branch', '--branch', branch, url, dir);
     if (!clone.ok) throw new Error(`The download failed: ${clone.err || clone.out}`);
     return { ...sourceStatus(dir), updated: true, first: true };
   }
@@ -61,7 +62,7 @@ function* sourceFiles(dir, prefix = '') {
     if (entry.name === '.git') continue;
     const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
     if (entry.isDirectory()) yield* sourceFiles(dir, rel);
-    else if (/\.(lua|xml|toc)$/i.test(entry.name)) yield rel;
+    else if (entry.isFile() && /\.(lua|xml|toc)$/i.test(entry.name)) yield rel;
   }
 }
 
@@ -101,6 +102,7 @@ export function readSource(dir, file, { line = 1, lines = 80 } = {}) {
   const abs = path.resolve(dir, rel);
   if (rel.includes('..') || !abs.startsWith(path.resolve(dir) + path.sep)) throw new Error('That path leaves the interface source folder.');
   if (!fs.existsSync(abs)) throw new Error(`There is no ${rel} in the interface source.`);
+  if (!fs.realpathSync(abs).startsWith(fs.realpathSync(dir) + path.sep)) throw new Error('That path leaves the interface source folder.');
   const all = fs.readFileSync(abs, 'utf8').split(/\r?\n/);
   const from = Math.max(1, Math.floor(line));
   const count = Math.min(Math.max(1, Math.floor(lines)), 400);

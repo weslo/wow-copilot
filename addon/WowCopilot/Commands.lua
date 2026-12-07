@@ -136,6 +136,55 @@ local function status()
 end
 C.status = status
 
+-- The helper names the functions an eval may not call: everything that acts beyond the
+-- interface unless the player agreed, and always anything that plays the game for them. The
+-- helper's own check reads the code as text; this stops the same functions when the code
+-- reaches them in a way that check cannot read, such as _G["Send" .. "ChatMessage"].
+-- It is a second guard rail, not a sandbox: it cannot see what a frame's own methods do.
+local function guard(blocked, env)
+    if type(blocked) ~= "table" then return setmetatable(env, { __index = _G, __newindex = _G }) end
+    local globals, wholeSpaces, members = {}, {}, {}
+    for _, name in ipairs(type(blocked.globals) == "table" and blocked.globals or {}) do globals[name] = true end
+    for _, name in ipairs(type(blocked.namespaces) == "table" and blocked.namespaces or {}) do wholeSpaces[name] = true end
+    for space, names in pairs(type(blocked.members) == "table" and blocked.members or {}) do
+        members[space] = {}
+        for _, name in ipairs(type(names) == "table" and names or {}) do members[space][name] = true end
+    end
+    local function refuse(name)
+        return function()
+            B.count("blockedCalls")
+            error("wow-copilot blocked " .. name .. ": it acts beyond the interface, and the player has not agreed to that", 2)
+        end
+    end
+    local proxies = {}
+    local function proxy(space, real)
+        local known = proxies[space]
+        if not known then
+            known = setmetatable({}, {
+                __index = function(_, key)
+                    if wholeSpaces[space] or (members[space] and members[space][key]) then
+                        return refuse(space .. "." .. tostring(key))
+                    end
+                    return real[key]
+                end,
+                __newindex = real,
+            })
+            proxies[space] = known
+        end
+        return known
+    end
+    return setmetatable(env, {
+        __index = function(_, key)
+            if key == "_G" then return env end -- so _G["Name"] is checked like Name
+            if globals[key] then return refuse(key) end
+            local value = _G[key]
+            if type(value) == "table" and (wholeSpaces[key] or members[key]) then return proxy(key, value) end
+            return value
+        end,
+        __newindex = _G,
+    })
+end
+
 local function runEval(cmd)
     local t0 = B.now()
     local out = { ok = false }
@@ -151,7 +200,7 @@ local function runEval(cmd)
         return out
     end
     local prints = { n = 0 }
-    local env = setmetatable({
+    local env = guard(cmd.blocked, {
         print = function(...)
             local parts = {}
             for i = 1, select("#", ...) do
@@ -163,7 +212,7 @@ local function runEval(cmd)
                 prints[prints.n] = B.text(table.concat(parts, " "), 1000)
             end
         end,
-    }, { __index = _G, __newindex = _G })
+    })
     setfenv(fn, env)
     local stack
     local function gather(ok, ...)
@@ -175,7 +224,12 @@ local function runEval(cmd)
         end
         out.ok = true
         local results = { n = select("#", ...) }
-        for i = 1, results.n do results[i] = C.describe((select(i, ...))) end
+        for i = 1, results.n do
+            -- A value that cannot be described (a secret used as a table key, say) must not
+            -- lose the other results.
+            local described, text = pcall(C.describe, (select(i, ...)))
+            results[i] = described and text or "<could not be described>"
+        end
         out.results = results
     end
     gather(xpcall(fn, function(message)

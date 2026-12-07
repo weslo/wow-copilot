@@ -160,6 +160,8 @@ export class FrameAssembler {
     if (!entry) {
       entry = { parts: new Array(total).fill(null), have: 0, sum: m[6], stamp: parseStamp(line) };
       this.pending.set(key, entry);
+      // Half-finished messages are dropped oldest first: anything in the game can start one.
+      if (this.pending.size > 256) this.pending.delete(this.pending.keys().next().value);
     }
     if (entry.parts.length !== total || entry.parts[part - 1] !== null) return null;
     entry.parts[part - 1] = m[5];
@@ -183,6 +185,12 @@ export class FrameAssembler {
       return null;
     }
     this.done.add(key);
+    if (this.done.size > 20000) {
+      for (const old of this.done) {
+        this.done.delete(old);
+        if (this.done.size <= 10000) break;
+      }
+    }
     return { session, seq, body, bytes: bytes.length, stamp: entry.stamp ?? seenAt, seenAt };
   }
 }

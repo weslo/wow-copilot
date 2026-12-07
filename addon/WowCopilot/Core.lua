@@ -11,7 +11,7 @@ local B = {}
 ns.B = B
 
 B.addon = ADDON
-B.version = "0.3.0"
+B.version = "0.4.0"
 B.protocol = 1
 B.Json = WowCopilotJson
 
@@ -19,6 +19,8 @@ local CFG = type(WowCopilotConfig) == "table" and WowCopilotConfig or {}
 local SES = type(WowCopilotSession) == "table" and WowCopilotSession or {}
 B.ring = type(CFG.ring) == "number" and CFG.ring or 0
 B.install = type(CFG.install) == "string" and CFG.install or "00000000"
+-- How much the bridge may write to the game's log in one interface session, in megabytes.
+B.budgetMB = type(CFG.budgetMB) == "number" and CFG.budgetMB > 0 and CFG.budgetMB or 200
 B.helper = {
     server = type(SES.server) == "string" and SES.server or "",
     wall = type(SES.wall) == "number" and SES.wall or 0,

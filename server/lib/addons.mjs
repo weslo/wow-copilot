@@ -171,6 +171,16 @@ export function installedBridge(gameDir) {
   };
 }
 
+/** The ring size setup wrote into the bridge's Config.lua, or 0. One small file, so it is cheap to ask often. */
+export function configuredRing(gameDir) {
+  try {
+    const config = fs.readFileSync(path.join(gamePaths(gameDir).addons, BRIDGE, 'Config.lua'), 'utf8');
+    return Math.min(MAX_RING, Number(/ring\s*=\s*(\d+)/.exec(config)?.[1] ?? 0));
+  } catch {
+    return 0;
+  }
+}
+
 /** The version of the bridge that ships with this copy of the helper. */
 export function shippedBridgeVersion(sourceDir) {
   try {
@@ -184,7 +194,8 @@ export function shippedBridgeVersion(sourceDir) {
  * Installs or updates the bridge addon and its slot ring. Safe to run again: it keeps the
  * installation id, rewrites what changed, and resets every slot to "nothing waiting".
  */
-export function installBridge(gameDir, sourceDir, { ring = DEFAULT_RING, interfaceVersion, installId }) {
+export function installBridge(gameDir, sourceDir, { ring = DEFAULT_RING, interfaceVersion, installId, budgetMB = 200 }) {
+  if (typeof budgetMB !== 'number' || !(budgetMB >= 1 && budgetMB <= 100000)) throw new Error('The log budget must be 1 to 100000 megabytes');
   assertGameDir(gameDir);
   if (!Number.isInteger(ring) || ring < MIN_RING || ring > MAX_RING) throw new Error(`The ring size must be ${MIN_RING} to ${MAX_RING}`);
   if (!/^[0-9a-f]{8}$/.test(installId)) throw new Error('installId must be 8 hex digits');
@@ -206,7 +217,7 @@ export function installBridge(gameDir, sourceDir, { ring = DEFAULT_RING, interfa
     if (!sameContent(path.join(addons, BRIDGE, file), data)) writeOwnedFile(addons, BRIDGE, [file], data);
   }
   writeOwnedFile(addons, BRIDGE, ['Config.lua'],
-    `-- Written by the wow-copilot setup.\nWowCopilotConfig = { v = ${PROTOCOL}, install = ${luaString(installId)}, ring = ${ring} }\n`);
+    `-- Written by the wow-copilot setup.\nWowCopilotConfig = { v = ${PROTOCOL}, install = ${luaString(installId)}, ring = ${ring}, budgetMB = ${budgetMB} }\n`);
   if (!fs.existsSync(path.join(addons, BRIDGE, 'Session.lua'))) writeSession(addons, { server: '', wall: 0 });
 
   for (let n = 1; n <= ring; n++) {

@@ -18,7 +18,7 @@
 
 local ADDON, ns = ...
 
-local Runtime = { modules = {}, order = {}, started = false, version = "3" }
+local Runtime = { modules = {}, order = {}, started = false, version = "4" }
 ns.Runtime = Runtime
 
 local Module = {}
@@ -34,14 +34,20 @@ end
 -- The file of this addon that is running right now, such as "modules/Clock.lua".
 local function declaringFile()
     if Runtime.loading then return Runtime.loading end
-    -- Level 3 is whoever called ns.NewModule: the main chunk of a module file.
-    local ok, stack = pcall(debugstack, 3, 1, 0)
+    -- Whoever called ns.NewModule is the main chunk of a module file: the first file of this
+    -- addon on the stack that is not the runtime itself.
+    local ok, stack = pcall(debugstack, 2, 8, 0)
     if not ok or type(stack) ~= "string" then return nil end
-    local path = stack:match("%[([^%]]+)%]") or stack:match("^([^:]+):")
-    if not path then return nil end
-    path = path:gsub("\\", "/")
-    local at = path:lower():find(PREFIX:lower(), 1, true)
-    return at and path:sub(at + #PREFIX) or nil
+    for line in stack:gmatch("[^\n]+") do
+        local path = line:match("%[([^%]]+)%]") or line:match("^([^:]+):")
+        if path then
+            path = path:gsub("\\", "/")
+            local at = path:lower():find(PREFIX:lower(), 1, true)
+            local file = at and path:sub(at + #PREFIX) or nil
+            if file and file:lower() ~= "runtime.lua" then return file end
+        end
+    end
+    return nil
 end
 
 -- Hands an error to the game's error handler, which records where it happened.

@@ -8,7 +8,7 @@
 // docs/PROTOCOL.md has the formats. Nothing here touches the game process.
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { BRIDGE, PROTOCOL, emptySlotLua, installedBridge, slotLua, writeSession, writeSlot } from './addons.mjs';
+import { BRIDGE, PROTOCOL, configuredRing, emptySlotLua, installedBridge, slotLua, writeSession, writeSlot } from './addons.mjs';
 import { gamePaths } from './game.mjs';
 import { acquireLock, readJson, writeJson } from './home.mjs';
 import { findSavedVariables } from './savedvars.mjs';
@@ -142,6 +142,8 @@ export class Link {
         this.last = null;
         this.hello = null;
         this.written.clear();
+        this.versionMismatch = undefined;
+        this.budgetGone = null;
       }
       for (const line of lines) {
         if (!line.includes('WCP2 ')) continue;
@@ -158,6 +160,7 @@ export class Link {
       this.versionMismatch = body.v;
       return;
     }
+    this.versionMismatch = undefined;
     if (!this.last || this.last.session !== message.session) {
       this.written.clear();
       this.hello = null;
@@ -173,7 +176,29 @@ export class Link {
       this.replies.set(data.id, { session: message.session, data, stamp: message.stamp });
     } else if (body.t === 'note' && typeof data.deferred === 'number') {
       this.notes.set(data.deferred, { ...data, stamp: message.stamp });
+    } else if (body.t === 'note' && data.budget) {
+      this.budgetGone = message.session;
     }
+    // Bound what is kept: the log holds a whole game session, and anything in the game can write to it.
+    for (const map of [this.replies, this.notes]) {
+      while (map.size > 500) map.delete(map.keys().next().value);
+    }
+  }
+
+  /** How many slots setup created, read from the bridge's own file and remembered for a few seconds. */
+  ringOnDisk() {
+    if (!this.ringRead || Date.now() - this.ringRead.at > 5000) this.ringRead = { at: Date.now(), ring: configuredRing(this.gameDir) };
+    return this.ringRead.ring;
+  }
+
+  /**
+   * Says so when the only thing heard from the game speaks another version of the protocol.
+   * Asked only once nothing usable has answered, so a stray line cannot stop a working link.
+   */
+  checkProtocol() {
+    if (this.versionMismatch === undefined) return;
+    throw new LinkError('protocol', `The bridge in the game speaks version ${Number(this.versionMismatch) || '?'} of the protocol and this helper speaks ${PROTOCOL}. `
+      + 'Run wow_setup to install the matching bridge, then reload the interface.');
   }
 
   savedFile() {
@@ -191,21 +216,31 @@ export class Link {
     // that session is over (reload, logout or exit).
     const saved = this.savedFile();
     if (saved && saved.mtimeMs > this.last.stamp + 1500) return null;
+    // The hello is text from the game's log, which any addon can write. Its numbers decide
+    // which slot files get written, so they are held to what setup actually installed.
+    const ring = Math.max(0, Math.min(Math.floor(Number(this.hello.ring) || 0), this.ringOnDisk()));
     return {
       ...this.last,
-      ring: Number(this.hello.ring) || 0,
+      cursor: Math.max(0, Math.min(Math.floor(this.last.cursor), ring)),
+      ring,
       timing: this.timingOf(this.hello),
-      reserve: Number(this.hello.reserve) || 0,
+      reserve: Math.max(0, Math.min(Math.floor(Number(this.hello.reserve) || 0), ring)),
     };
   }
 
   /** How this bridge spaces its slot loads, from its hello. */
   timingOf(hello) {
+    // Out-of-range numbers would make the helper write to the whole ring on every pass, or
+    // wait for ever. Anything implausible falls back to the built-in timing.
+    const within = (value, low, high) => typeof value === 'number' && value >= low && value <= high;
+    const pairs = (list) => Array.isArray(list) && list.length >= 1 && list.length <= 8
+      && list.every((pair) => Array.isArray(pair) && within(pair[0], 1, 86400) && within(pair[1], 0.2, 600));
     const t = hello.timing;
-    if (t && typeof t === 'object' && Number(t.first) > 0 && Number(t.growth) >= 1 && Array.isArray(t.caps) && Number(t.dormant) > 0) {
-      return { first: Number(t.first), growth: Number(t.growth), caps: t.caps.map(([until, gap]) => [Number(until), Number(gap)]), dormant: Number(t.dormant) };
+    if (t && typeof t === 'object' && within(t.first, 0.2, 60) && within(t.growth, 1, 4) && within(t.dormant, 1, 3600) && pairs(t.caps)) {
+      return { first: t.first, growth: t.growth, caps: t.caps.map(([until, gap]) => [until, gap]), dormant: t.dormant };
     }
-    if (Array.isArray(hello.schedule)) return { schedule: hello.schedule, dormant: Number(hello.dormant) || 30 };
+    const dormant = hello.dormant ?? 30;
+    if (pairs(hello.schedule) && within(dormant, 1, 3600)) return { schedule: hello.schedule.map(([until, gap]) => [until, gap]), dormant };
     return DEFAULT_TIMING;
   }
 
@@ -264,6 +299,7 @@ export class Link {
       this.catchUp();
       if (this.known) return this.known;
     }
+    this.checkProtocol();
     throw new LinkError('no-answer', 'The game did not answer. Either it is not running with the wow-copilot bridge enabled, '
       + 'or the bridge has stopped its idle checks. The player can type /wcp in game to connect at once, or reload the interface.');
   }
@@ -292,6 +328,10 @@ export class Link {
         // The session ended under us (the player reloaded). Find the new one and send again.
         known = await this.connect();
         deadline = null;
+      }
+      if (this.budgetGone === known.session) {
+        throw new LinkError('budget', 'The bridge has written as much to the game log as it allows itself in one interface session, and has gone quiet. '
+          + 'A reload starts a new session (wow_reload asks the player for one).');
       }
       if (known.cursor >= known.ring) {
         throw new LinkError('exhausted', 'Every slot of this interface session is used. The player has to reload the interface '

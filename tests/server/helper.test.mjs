@@ -136,7 +136,8 @@ test('side effects are recognised by name', () => {
   assert.deepEqual(categories('SendChatMessage("hi")'), ['chat']);
   assert.deepEqual(categories('local f = _G["SendMail"]'), ['mail']);
   assert.deepEqual(categories('C_CVar.SetCVar("x", 1)'), ['settings']);
-  assert.deepEqual(categories('frame:SetBinding("x")'), [], 'a method of something else is not the global');
+  assert.deepEqual(categories('frame:SetBinding("x")'), ['bindings'], 'a method of the same name is flagged too: it may be a wrapper');
+  assert.deepEqual(categories('frame:SetPoint("CENTER") local leave = frame.Leave'), [], 'a member of a namespace counts under its full name only');
   assert.deepEqual(categories('CastSpellByName("x"); C_UI.Reload()'), ['gameplay', 'session']);
 });
 

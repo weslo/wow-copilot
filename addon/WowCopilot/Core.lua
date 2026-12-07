@@ -114,7 +114,8 @@ end
 -- Adds to a counter that is kept across sessions (the open questions from Phase 0).
 function B.count(name, by)
     if not B.db then return end
-    B.db.stats[name] = (B.db.stats[name] or 0) + (by or 1)
+    if type(B.db.stats) ~= "table" then B.db.stats = {} end
+    B.db.stats[name] = (tonumber(B.db.stats[name]) or 0) + (by or 1)
 end
 
 function B.say(text)

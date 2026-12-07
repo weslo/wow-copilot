@@ -50,9 +50,12 @@ const RULES = [
     ['SetCVar', 'C_CVar.SetCVar', 'C_CVar.RegisterCVar', 'ConsoleExec', 'C_AddOns.EnableAddOn', 'C_AddOns.DisableAddOn',
       'C_AddOns.DisableAllAddOns', 'C_AddOns.EnableAllAddOns', 'EnableAddOn', 'DisableAddOn', 'C_EditMode.SaveLayouts', 'C_EditMode.SetActiveLayout', 'RestartGx']],
   ['dynamic', 'runs code that is put together while it runs, which this check cannot read',
-    ['loadstring', 'loadstring_untainted', 'RunScript', 'getfenv', 'setfenv', 'getglobal', 'setglobal', 'securecall', 'forceinsecure']],
-  ['slash', 'runs a slash command, which can do most of the above',
+    ['loadstring', 'loadstring_untainted', 'RunScript', 'DevTools_DumpCommand', 'getfenv', 'setfenv', 'getglobal', 'setglobal', 'securecall',
+      'forceinsecure']],
+  ['slash', 'runs a slash command, which can do anything the player can type, running Lua included',
     ['SlashCmdList', 'hash_SlashCmdList']],
+  ['clicks', 'clicks a button or runs its script as the player would, which confirms whatever that button confirms',
+    ['ExecuteFrameScript', 'StaticPopupDialogs', 'StaticPopup_OnClick']],
   ['session', 'reloads, logs out or quits (use wow_reload to ask the player for a reload)',
     ['ReloadUI', 'C_UI.Reload', 'UIReload', 'Logout', 'Quit', 'ForceQuit', 'ForceLogout', 'CancelLogout']],
 ];
@@ -60,21 +63,37 @@ const RULES = [
 // Things that are a way of writing, not a name. Only the text check can see these: the bridge's
 // guard looks at global names, and a method of a frame is not one.
 const PATTERNS = [
-  ['clicks', 'clicks a button as the player would, which can confirm whatever that button confirms', 'Click()', /[:.]\s*Click\s*\(/],
+  ['clicks', 'clicks a button or runs its script as the player would, which confirms whatever that button confirms', 'Click',
+    /[:.]\s*Click(?![A-Za-z0-9_])|["']Click["']/],
 ];
 
-/** Matches the name as a whole identifier, also when written with `:` or reached through _G. */
+/**
+ * Does the code name it?
+ *
+ * A plain global counts wherever the word stands: alone, or after `.` or `:`, because a
+ * library's wrapper of the same name (ChatThrottleLib:SendChatMessage) acts the same way and
+ * the bridge cannot see inside it. That flags the odd harmless method too; asking once too
+ * often is the cheaper mistake. A member of a namespace counts under its full name only
+ * ("Leave" alone is too common a word), and the bridge catches the namespace under an alias.
+ * Either counts as a quoted string, which is how a snippet would look it up by name.
+ */
 function mentions(code, name) {
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  if (name.endsWith('.')) return new RegExp(`(^|[^A-Za-z0-9_])${escaped}`).test(code);
-  if (new RegExp(`(^|[^A-Za-z0-9_.:])${escaped}(?![A-Za-z0-9_])`).test(code)) return true;
-  // _G["Name"], _G.Name and "Name" as a string are how a snippet would reach it indirectly.
-  const last = name.split('.').pop().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`["']${last}["']`).test(code) || new RegExp(`_G\\.${last}(?![A-Za-z0-9_])`).test(code);
+  const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (name.endsWith('.')) return new RegExp(`(^|[^A-Za-z0-9_])${escape(name)}`).test(code);
+  const last = name.split('.').pop();
+  if (new RegExp(`(^|[^A-Za-z0-9_])${escape(name)}(?![A-Za-z0-9_])`).test(code)) return true;
+  return new RegExp(`["']${escape(last)}["']`).test(code);
 }
 
-// Never run through eval, whatever the player says: playing for them, and code the check cannot read.
-const NEVER = new Set(['gameplay', 'dynamic']);
+/**
+ * Never run through eval, whatever the player says, with what to do instead. Slash commands
+ * are here because one of them runs Lua, which would undo the other two.
+ */
+export const NEVER = {
+  gameplay: 'wow-copilot builds interface; it does not play the game. Do not look for another way to do this.',
+  dynamic: 'Write the code out directly instead.',
+  slash: 'A slash command is the player\'s to type. Tell them which one and what it does.',
+};
 
 /**
  * The same names in the shape the bridge wants, for its own guard at run time: plain globals,
@@ -84,7 +103,7 @@ const NEVER = new Set(['gameplay', 'dynamic']);
 export function blockedNames(confirmed) {
   const out = { globals: [], members: {}, namespaces: [] };
   for (const [category, , names] of RULES) {
-    if (confirmed && !NEVER.has(category)) continue;
+    if (confirmed && !Object.hasOwn(NEVER, category)) continue;
     for (const name of names) {
       if (name.endsWith('.')) out.namespaces.push(name.slice(0, -1));
       else if (name.includes('.')) {

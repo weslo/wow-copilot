@@ -75,6 +75,10 @@ function ownedFile(addons, folder, ...rest) {
 /** Writes a file inside one of the helper's folders; replaces it in one step where the system allows. */
 export function writeOwnedFile(addons, folder, parts, data) {
   const file = ownedFile(addons, folder, ...parts);
+  // The folder was the helper's when setup made it. If it has since become a link, writing
+  // would land wherever the link points.
+  const stat = fs.lstatSync(path.join(addons, folder), { throwIfNoEntry: false });
+  if (!stat || !stat.isDirectory() || stat.isSymbolicLink()) throw new Error(`Refusing to write into ${folder}: it is not a real folder.`);
   const temp = `${file}.wcptmp`;
   try {
     fs.writeFileSync(temp, data);

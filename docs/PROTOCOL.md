@@ -130,12 +130,18 @@ The JSON body:
 | `load` | `addon`, `files` (each `file` and `code`), `present` (the module files that exist) | Per file: `ok`, `error`, the `modules` it declared. Also `removed`, `runtime`, `workspaces`, and the `errors` raised meanwhile. |
 | `inspect` | `what` (`frame`, `tree`, `api`, `doc`, `addons`, `cvars`, `focus`, `screen`) and its `name`, `names`, `search`, `depth` or `filter` | The answer, as plain values. Nothing is run; names are only looked up. `doc` loads the client's own API documentation on first use. |
 | `screenshot` | `format` (`tga` for one the helper can cut), `frame` | Sent after the client reports the file written: `ok`, `format`, `original` (the player's setting, put back), `physical`, and the frame's `rect`. |
-| `reload` | `reason` | `shown`. The bridge shows a button; only the player's click reloads. |
+| `reload` | `reason` | `shown`, or `waiting = "combat"`. The bridge shows a button; only the player's click reloads. |
 
 Nothing is changed or looked at during combat. An `eval` or `load` that arrives then is held,
 announced with a `note`, and run when `PLAYER_REGEN_ENABLED` fires (at most 20 wait at once).
 An `inspect` or `screenshot` is dropped with a `note`, and the helper asks again afterwards.
-`ping`, `status`, `errors` and `reload` are answered at any time.
+`ping`, `status` and `errors` are answered at any time. A `reload` is answered at once with
+`shown = false` and `waiting = "combat"`, and its button appears when the fight ends.
+Switching the bridge off empties the queue.
+
+An `eval` returns at most 20 values (`more` counts the rest). A message whose JSON would be
+larger than 256 KB is not sent: a `reply` is replaced by a short one with `ok = false` and an
+`error` that says so, anything else by `tooLarge`.
 
 ### What an eval may not reach
 
@@ -144,7 +150,9 @@ along the names of every function that acts beyond the interface. The bridge run
 an environment that refuses to hand those names out, also through `_G` or a name put together
 at run time, so `_G["Send" .. "ChatMessage"]` fails the same way `SendChatMessage` would have
 been stopped by the helper. With the player's agreement the list shrinks to what is never
-allowed: gameplay actions, and functions that run text as code. This is a second guard rail,
+allowed: gameplay actions, functions that run text as code, and slash commands. The
+environment's metatables answer through functions and are closed to `getmetatable`, so the
+real global table cannot be taken out of them. This is a second guard rail,
 not a sandbox: it does not see what a frame's own methods and scripts do. [SECURITY.md](../SECURITY.md)
 says what that leaves open.
 

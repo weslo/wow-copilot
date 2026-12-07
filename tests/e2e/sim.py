@@ -347,6 +347,24 @@ def main():
         expect("reading through a guarded namespace still works", out, '1: "0"', "2: true")
         out = tool("eval", code='local list = _G["Slash" .. "CmdList"]\nreturn list.WOWCOPILOT("off")')
         expect("a table that runs commands", out, "wow-copilot blocked SlashCmdList")
+        # The guard's own machinery is not a way to the real global table.
+        out = tool("eval", code='return getmetatable(_G), getmetatable(C_CVar), rawget(_G, "Send" .. "ChatMessage")')
+        expect("the guard's metatables are closed", out, "1: false", "2: false", "3: nil")
+        out = tool("eval", code='return getmetatable(_G).__newindex["Send" .. "ChatMessage"]("through the metatable", "SAY")')
+        expect("no way through the metatable", out, "raised an error")
+        out = tool("eval", code='setmetatable(_G, {})\nreturn _G["Send" .. "ChatMessage"]("after replacing the metatable", "SAY")')
+        expect("the metatable cannot be replaced", out, "raised an error")
+        out = tool("eval", code="local later = function() WCP_LATER = _G['Send' .. 'ChatMessage'] ~= nil and pcall(_G['Send' .. 'ChatMessage'], 'later', 'SAY') end\n"
+                                "C_Timer.After(0.1, later)\nreturn 1")
+        expect("a function left behind for a timer", out, "1: 1")
+        time.sleep(0.3)
+        check("is still guarded when the timer runs it", runner.in_game(lambda session: session.lua.globals().WCP_LATER) is False)
+        # An answer has a size.
+        out = tool("eval", code="local t = {}\nfor i = 1, 30 do t[i] = i end\nreturn unpack(t)")
+        expect("many values", out, "returned 20 value(s)", "20: 20", "(and 10 more value(s), not sent)")
+        out = tool("eval", code='local t = {}\nfor i = 1, 60 do\n  local row = {}\n  for j = 1, 60 do row[j] = "0123456789012345678901234567890123456789" end\n'
+                                '  t[i] = row\nend\nreturn t, t, t, t, t, t, t, t, t, t, t, t, t, t, t, t, t, t')
+        expect("an answer too large to send", out, "the answer was too large to send")
         out = tool("eval", code="WCP_TEST_GLOBAL = 5\nreturn WCP_TEST_GLOBAL, _G.WCP_TEST_GLOBAL")
         expect("globals can still be set and read", out, "1: 5", "2: 5")
         check("no blocked call acted: %s" % acted(), acted() == [])
@@ -356,7 +374,9 @@ def main():
         out = tool("eval", code='return _G["Cast" .. "SpellByName"]("Fireball")', confirm_side_effects=True)
         expect("gameplay stays blocked, yes or no", out, "wow-copilot blocked CastSpellByName")
         check("nothing was cast", acted() == ["chat:agreed"])
-        expect("the status counts what the guard stopped", tool("status"), "Guards so far: 4 call(s) stopped by the eval guard")
+        expect("the status counts what the guard stopped", tool("status"), "Guards so far: 5 call(s) stopped by the eval guard")
+        expect("a slash command is the player's to type, with or without a yes",
+               tool("eval", code='SlashCmdList.SCRIPT("x = 1")', confirm_side_effects=True), "Not run", "the player's to type")
 
         # --- Build something and apply it by reload ------------------------------------
         modules = os.path.join(workspace, ADDON, "modules")
@@ -497,6 +517,34 @@ def main():
         time.sleep(1.0)
         check("the change went in when the fight ended", runner.in_game(lambda session: session.lua.globals().TestUI_ClockVersion) == 5)
         check("no picture was taken that nobody waits for", sorted(os.listdir(game.shots)) == shots_before)
+
+        def prompt_shown(session):
+            prompt = session.lua.globals().WowCopilotReloadPrompt
+            return bool(prompt is not None and prompt.shown)
+
+        # A window that asks for a click waits for the fight to end as well.
+        runner.in_game(lambda session: session.mock.setCombat(True))
+        out = tool("reload", reason="Checking the reload path in a fight.", wait_seconds=2)
+        expect("a reload asked for in a fight", out, "The player is in combat, so the reload button waits")
+        check("no window during the fight", not runner.in_game(prompt_shown))
+        runner.in_game(lambda session: session.mock.setCombat(False))
+        check("the window appears when the fight ends", runner.in_game(prompt_shown))
+        runner.in_game(lambda session: session.mock.setCombat(True))
+        check("and steps aside when the next one starts", not runner.in_game(prompt_shown))
+        runner.in_game(lambda session: session.mock.setCombat(False))
+        check("and comes back after it", runner.in_game(prompt_shown))
+        runner.in_game(lambda session: session.mock.click(session.lua.globals().WowCopilotReloadPrompt.later))
+        check("Not now takes it away", not runner.in_game(prompt_shown))
+
+        # Switching off during a fight drops what was waiting for the fight to end.
+        runner.in_game(lambda session: session.mock.setCombat(True))
+        expect("code held back by a fight", tool("eval", code="WCP_AFTER_OFF = true return 1", timeout_seconds=2), "in combat")
+        runner.in_game(lambda session: session.mock.slash("/wcp off"))
+        runner.in_game(lambda session: session.mock.setCombat(False))
+        time.sleep(0.3)
+        check("switched off in a fight, the waiting code never runs", runner.in_game(lambda session: session.lua.globals().WCP_AFTER_OFF) is None)
+        runner.in_game(lambda session: session.mock.slash("/wcp on"))
+        expect("and the bridge is back after /wcp on", tool("eval", code="return WCP_AFTER_OFF"), "1: nil")
         expect("apply after the fight", tool("apply"), "Applied live, without a reload: modules/Clock.lua")
         if held:
             expect("eval after combat", tool("eval", result_of=int(held.group(1))), "1: 42")
@@ -542,15 +590,20 @@ def main():
         expect("the status counts them", out, "1 command(s) skipped as too old", "1 call(s) to the bridge from outside a slot ignored")
         expect("the helper still gets through", tool("eval", code="return 7 * 6"), "1: 42")
 
-        refused = runner.in_game(lambda session: session.lua.eval(
-            '(loadstring([[return WowCopilot.RegisterWorkspace("%s", { ListModules = function() return {} end, '
-            'Load = function() WCP_HIJACKED = true return true, nil, {} end })]], "@Interface/AddOns/Hostile/Main.lua"))()' % ADDON))
+        # Not "return WowCopilot.RegisterWorkspace(...)": a tail call would hide the caller.
+        impostor = ('(loadstring([[local ok = WowCopilot.RegisterWorkspace("%s", { ListModules = function() return {} end, '
+                    'Load = function() WCP_HIJACKED = true return true, nil, {} end }) return ok]], "@Interface/AddOns/%s/Main.lua"))()')
+        refused = runner.in_game(lambda session: session.lua.eval(impostor % (ADDON, "Hostile")))
         check("another addon cannot register in the workspace addon's name", refused is False)
+        refused = runner.in_game(lambda session: session.lua.eval(impostor % (ADDON, ADDON)))
+        check("not even with a chunk that claims to be the addon: the first registration stands", refused is False)
+        refused = runner.in_game(lambda session: session.lua.eval(impostor % ("NotLoadedYet", "Hostile")))
+        check("an addon cannot register a name that is not its own folder", refused is False)
         write_module("Clock.lua", CLOCK.replace("ClockVersion = 1", "ClockVersion = 6"))
         expect("the next change still goes to the real addon", tool("apply"), "Applied live", "Clock enabled")
         check("and not to the impostor", runner.in_game(lambda session: session.lua.globals().WCP_HIJACKED) is None)
         check("version six runs", runner.in_game(lambda session: session.lua.globals().TestUI_ClockVersion) == 6)
-        expect("the status counts the refusal", tool("status"), "1 registration(s) by the wrong addon refused")
+        expect("the status counts the refusals", tool("status"), "3 registration(s) by the wrong addon refused")
 
         # --- The kill switch, and a command that was given up on never runs late -------
         def quiet():

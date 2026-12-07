@@ -75,14 +75,18 @@ in another addon's saved data, in a screenshot. Any of it may be written to be r
   that acts beyond the interface. The bridge then runs the code in an environment that refuses
   those same names, also when the code reaches them through `_G` or builds the name while
   running. With your agreement the list shrinks to what is never allowed.
-- **Never allowed:** casting, targeting, moving, running macros, accepting quests and the like,
-  and functions that run text as code (`loadstring`, `RunScript`, `setfenv` and relatives),
-  which would defeat the check.
+- **Never allowed:** casting, targeting, moving, running macros, accepting quests and the like;
+  functions that run text as code (`loadstring`, `RunScript`, `setfenv` and relatives), which
+  would defeat the check; and slash commands, because `/run` is one of them. A slash command
+  is yours to type.
+- **An answer has a size.** At most twenty values come back from one snippet, and no single
+  message from the bridge is larger than 256 KB.
 - **Claude Code asks you first.** Claude Code asks before it runs a tool, unless you have told
   it not to. `wow_eval` and `wow_undo` are marked as changing things and the read-only tools as
   read-only, so you and the client can tell them apart when deciding what to allow.
 - **Nothing happens in combat.** Code and module changes wait for the fight to end. Questions
-  and screenshots are dropped and asked again later.
+  and screenshots are dropped and asked again later. A reload button that is asked for during
+  a fight appears when it ends, and one that is on screen steps aside when a fight starts.
 - **A reload is your click.** The bridge can show a button. It cannot press it.
 - **Every change can be taken back.** The workspace is a git repository; `wow_undo` restores
   the last checkpoint and applies it.
@@ -107,11 +111,13 @@ What a hostile or buggy addon cannot do:
   capped.
 - **Pass off an old answer as a new one.** An answer that was in the log before the question
   was asked is discarded.
-- **Take your addon's place.** An addon can only register itself with the bridge, judged by
-  the folder its code runs from, so another addon cannot be handed your module code.
+- **Spoil the helper's numbering.** A position or a command number that is not a plain count
+  of ordinary size is not believed, and a request ends after a fixed time however often
+  something claims that a new session has begun.
 - **Reach the bridge by accident.** The bridge listens to a slot only while it is loading that
   slot. A payload must carry the right protocol version and session, a command number runs
-  once, and a command older than its expiry is skipped.
+  once, and a command older than its expiry is skipped. The first addon to register under a
+  name keeps it for the session, and has to do so from its own folder.
 
 What it can do is in "What is not defended" below.
 
@@ -121,8 +127,9 @@ What it can do is in "What is not defended" below.
   disk. Saved data is parsed, never run. What they return is sealed like game output.
 - **The interface source.** `wow_source` downloads a public mirror of Blizzard's interface code
   with git, from one fixed address, on request. It is cloned without links, only regular files
-  are read, paths are checked to stay inside the copy, and nothing in it is ever run. Lines
-  from it are sealed.
+  are read, paths are checked to stay inside the copy, and nothing in it is ever run: git
+  itself is started from outside the copy, so a program planted in it is not picked up. Lines
+  from it, the subject of its newest commit and git's own error messages are sealed.
 - **The web.** Pages found while researching are outside this tool, but the skills tell Claude
   to treat them the same way. At least one Forever addon guide already carries text aimed at
   AI models.
@@ -140,13 +147,15 @@ These are known and accepted. They are listed so nobody has to find them out.
 
 - **There is no authentication between the helper and the bridge.** A hostile addon that sets
   out to can feed the helper false answers, which reach Claude as sealed data, and can stop
-  the link from working. It could also get the bridge to run Lua, which gains it nothing,
-  because it can run Lua itself. If you do not trust an addon, do not enable it; that was true
-  before this tool.
+  the link from working. It can register under your addon's name before your addon does, by
+  giving its code a false file name, and so be handed the module code meant for your addon.
+  It could also get the bridge to run Lua, which gains it nothing, because it can run Lua
+  itself. If you do not trust an addon, do not enable it; that was true before this tool.
 - **The eval guard is a guard rail, not a sandbox.** It stops functions by name. It cannot see
   what a frame's own methods and scripts go on to do, and it does not follow a function that
-  Blizzard's code calls on the snippet's behalf. The helper flags `:Click()` in the text for
-  that reason, and nothing more of that kind.
+  Blizzard's code calls on the snippet's behalf. The helper flags the plainest of these in the
+  text (`Click`, `StaticPopupDialogs`, `ExecuteFrameScript`, and a library method named like a
+  blocked function), and no more than that.
 - **Module code is not checked for side effects.** Modules are your addon. An addon may
   legitimately send a chat message or change a setting, so `wow_apply` loads what the files
   say. What stands in front of that is the same as for any code Claude writes: you see the
@@ -186,7 +195,8 @@ screenshot, chat included.
 
 ## Switching it off
 
-- `/wcp off` in game: the bridge stops loading slots and writes nothing. It stays off across
+- `/wcp off` in game: the bridge stops loading slots and writes nothing, drops whatever was
+  waiting for a fight to end, and takes its reload button off the screen. It stays off across
   reloads and restarts until `/wcp on`.
 - Untick "wow-copilot bridge" in the game's AddOns list.
 - `node server/cli.mjs uninstall` removes the bridge and its slots from the game folder.

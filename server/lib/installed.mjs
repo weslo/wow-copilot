@@ -44,11 +44,15 @@ function pickToc(dir, name) {
 function parseToc(text) {
   const meta = {};
   const files = [];
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim();
-    const m = /^##\s*([^:]+?)\s*:\s*(.*)$/.exec(line);
-    if (m) meta[m[1].toLowerCase()] = m[2].trim();
-    else if (line !== '' && !line.startsWith('#')) files.push(line.replace(/\\/g, '/'));
+  // Someone else wrote this file. It is split by hand: a pattern with optional spaces on both
+  // sides of the colon takes minutes on a long line of spaces.
+  for (const raw of text.slice(0, 512 * 1024).split(/\r?\n/)) {
+    const line = raw.slice(0, 2000).trim();
+    if (line.startsWith('##')) {
+      const colon = line.indexOf(':');
+      const key = colon === -1 ? '' : line.slice(2, colon).trim().toLowerCase();
+      if (key !== '') meta[key] = line.slice(colon + 1).trim();
+    } else if (line !== '' && !line.startsWith('#') && files.length < 2000) files.push(line.replace(/\\/g, '/'));
   }
   return { meta, files };
 }
@@ -60,7 +64,13 @@ export function describeAddon(gameDir, name) {
   const dir = path.join(gamePaths(gameDir).addons, name);
   const tocName = pickToc(dir, name);
   if (!tocName) return null;
-  const { meta, files } = parseToc(fs.readFileSync(path.join(dir, tocName), 'utf8'));
+  let text;
+  try {
+    text = fs.readFileSync(path.join(dir, tocName), 'utf8');
+  } catch {
+    return null; // a folder named like a manifest, or a file that cannot be read
+  }
+  const { meta, files } = parseToc(text);
   let link = false;
   try {
     link = fs.lstatSync(dir).isSymbolicLink();

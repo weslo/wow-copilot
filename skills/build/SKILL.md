@@ -119,17 +119,22 @@ end
 `wow_eval` runs Lua in the player's live game. Use it to look and to try small things.
 
 - **Look, do not act.** No chat, whispers, mail, trades, invites, auctions, purchases, item use
-  or deletion, key bindings, macros, settings changes, slash commands (`SlashCmdList`) or
-  clicking buttons (`:Click()`). The tool refuses code that names such functions, and the game
-  side refuses the same functions when code reaches them another way. If the player really
-  wants one of them, tell them exactly what it would do, and only after they agree call it
-  again with `confirm_side_effects: true`. Their yes covers that one call, not the next.
+  or deletion, key bindings, macros, settings changes, or clicking buttons and running their
+  scripts (`:Click()`, `StaticPopupDialogs`). The tool refuses code that names such functions,
+  also as a method of something else, and the game side refuses the same functions when code
+  reaches them another way. If the player really wants one of them, tell them exactly what it
+  would do, and only after they agree call it again with `confirm_side_effects: true`. Their
+  yes covers that one call, not the next.
 - **Never automate play.** Nothing that casts, targets, moves, accepts or clicks for the
   player. The tool will not run it, with or without `confirm_side_effects`, and you should not
   look for a way around that.
 - **Write the code out.** `loadstring`, `RunScript`, `setfenv`, `getfenv` and `securecall` are
   never run, because they hide what the code does. A "wow-copilot blocked ..." error means the
   code reached a function it may not use: stop, do not rephrase it to get past the check.
+- **Slash commands are the player's.** `SlashCmdList` is never run from here. If a slash
+  command is what is needed, tell the player which one to type and what it does.
+- **Ask for a little.** At most twenty values come back, and an answer that is too large is
+  not sent at all.
 - **No endless loops.** Lua cannot be interrupted; a loop that does not end freezes the game.
 - **Combat.** Nothing is changed or looked at during a fight. Code and module changes wait and
   run when the fight ends; the tool tells you how to fetch the result. `wow_inspect` and

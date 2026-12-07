@@ -14,10 +14,21 @@ export function defaultSourceDir(home, flavor = 'forever') {
   return path.join(home, 'sources', `wow-ui-source-${flavor}`);
 }
 
+// git is told where to work with -C and is started from Node's own folder. Started inside the
+// copy, Windows would look for "git" there first, and the copy is someone else's files.
+const SAFE_CWD = path.dirname(process.execPath);
+
 function git(cwd, ...args) {
-  const done = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, timeout: 15 * 60 * 1000 });
+  const done = spawnSync('git', ['-C', cwd, ...args], { cwd: SAFE_CWD, encoding: 'utf8', windowsHide: true, timeout: 15 * 60 * 1000 });
   if (done.error) throw new Error('git is needed to fetch the interface source, and it is not installed.');
   return { ok: done.status === 0, out: (done.stdout || '').trim(), err: (done.stderr || '').trim() };
+}
+
+/** An error whose detail is git's own words, which a caller passes on as outside text. */
+function failure(message, result) {
+  const error = new Error(message);
+  error.detail = String(result.err || result.out || '').slice(0, 2000);
+  return error;
 }
 
 /** What is in the folder: nothing, something else, or a copy of the mirror at some build. */
@@ -44,15 +55,15 @@ export function fetchSource(dir, { url = MIRROR.url, branch = MIRROR.branches.fo
     fs.mkdirSync(path.dirname(dir), { recursive: true });
     // No links: a file in someone else's repository must not be able to point outside the copy.
     const clone = git(path.dirname(dir), '-c', 'core.symlinks=false', 'clone', '--quiet', '--depth', '1', '--single-branch', '--branch', branch, url, dir);
-    if (!clone.ok) throw new Error(`The download failed: ${clone.err || clone.out}`);
+    if (!clone.ok) throw failure('The download failed. git said:', clone);
     return { ...sourceStatus(dir), updated: true, first: true };
   }
   // Only ever update a folder that is a copy of this same mirror.
   if (before.origin !== url) throw new Error(`${dir} is a copy of ${before.origin}, not of ${url}. It was left alone.`);
   const fetched = git(dir, 'fetch', '--quiet', '--depth', '1', 'origin', branch);
-  if (!fetched.ok) throw new Error(`The update failed: ${fetched.err || fetched.out}`);
+  if (!fetched.ok) throw failure('The update failed. git said:', fetched);
   const reset = git(dir, '-c', 'core.symlinks=false', 'reset', '--quiet', '--hard', 'FETCH_HEAD');
-  if (!reset.ok) throw new Error(`The update failed: ${reset.err || reset.out}`);
+  if (!reset.ok) throw failure('The update failed. git said:', reset);
   const after = sourceStatus(dir);
   return { ...after, updated: after.commit !== before.commit, first: false };
 }

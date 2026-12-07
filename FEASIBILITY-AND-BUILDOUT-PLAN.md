@@ -7,7 +7,10 @@
   are done: on 2026-12-06 a clock was added to the running game, then changed ten times in a
   row with no reload, each change checked from the game. Phase 3 is done too: on 2026-12-07 a
   module was built on another installed addon's data, and a fresh agent given only the
-  skills turned down what the engine forbids. Next is Phase 4.
+  skills turned down what the engine forbids. Phase 4 is done as well, the same day: every
+  item of the security list in section 4 has tests, an independent review found thirteen
+  problems that are now fixed, and [SECURITY.md](SECURITY.md) is the threat model. Its new
+  bridge still has to be seen running in the real game. Next is Phase 5.
 
 Names: the repo and Claude Code plugin are `wow-copilot`; the in-game bridge addon is
 `WowCopilot`, with helper slots `WowCopilot_Slot_NNNN`.
@@ -249,6 +252,10 @@ so any enabled addon can forge messages from the bridge and read what the bridge
 6. **Disclosure.** Character names, zone and UI state that Claude reads become part of the
    Claude session, the same as any file Claude reads. The docs say so.
 
+Phase 4 turned this list into code and tests. [SECURITY.md](SECURITY.md) is the threat model
+as built, [docs/POLICY.md](docs/POLICY.md) is the policy summary above written for users, and
+the review of each item is in the [Phase 4 section](#phase-4-safety-hardening-done-2026-12-07).
+
 ---
 
 ## 5. Repository split
@@ -467,12 +474,86 @@ Sizes are rough estimates in working sessions with you testing in game.
 - **Still open:** a whole conversation in a fresh Claude Code session with the plugin loaded,
   and replies from the game while it is in the background (slots do load there).
 
-### Phase 4: safety hardening (2 sessions; principles applied from Phase 1)
+### Phase 4: safety hardening (done 2026-12-07)
 
 - Side-effect check on eval, combat gating, untrusted-data labelling, nonce and versioning,
   kill switch, log budget.
 - Threat model and policy documents.
 - **Exit:** a written review against the security list in section 4, with tests for each item.
+- **Built:** bridge 0.4.0, helper 0.4.0 and module runtime 4, with [SECURITY.md](SECURITY.md)
+  (the threat model) and [docs/POLICY.md](docs/POLICY.md) (how the tool stands with Blizzard's
+  rules).
+
+**The review.** Each item of the security list in section 4, what enforces it now, and where
+it is tested. `safety` is [tests/server/safety.test.mjs](tests/server/safety.test.mjs), whose
+tests carry the item's number; `sim` is [tests/e2e/sim.py](tests/e2e/sim.py), which runs the
+real helper against the real bridge in a mock client.
+
+| # | Item | What enforces it | Tests | What it leaves open |
+|---|---|---|---|---|
+| 1 | Game output is data, never instructions | Every tool answer keeps the helper's words apart from outside text, and seals the outside text in a block whose tags carry a random id, new each time. Control characters and look-alike tags inside are neutralised; a number the helper prints in its own sentence is forced to be a number. The MCP server says so when it connects, and the skills show the block. Lines from the source mirror, its commit subject, git's error messages and other addons' files are sealed the same way. | `safety` 1 (four tests: other addons' manifests and saved data, the game's answers to every kind of command, names the game reports, lines from the source). | A label is not a wall: a model can still be swayed by what it reads, which is why items 3 and 4 do not depend on it. Text inside a screenshot cannot be sealed; the tool says so with each picture. |
+| 2 | No path from the game into the agent's input | There is no prompt box or chat command in the game. Beyond that, nothing the game writes decides what the helper does: ring size, position and timing in a hello are held to what setup installed; a position or command number that is not a plain count is not believed; a request ends after a fixed time; unfinished messages, answers and notes are capped; names that become paths are checked; another addon's manifest is split by hand, not by a pattern that can stall; the source copy is cloned without links, only regular files inside it are read, and git is started from outside it; a slot folder that has become a link is not written through; a file name cannot reach the lint hook's command line. The bridge hears its entry point only while it loads that slot, and the first addon to register a workspace name keeps it. | `safety` 2 (eight tests). `sim`: a stray call to the bridge, and another addon registering in the workspace addon's name three ways. | There is no authentication between helper and bridge, and there cannot be: other addons share the Lua environment and can read the log. A hostile addon can feed the helper false answers (which arrive sealed), can jam the link, and can register under the workspace addon's name first by giving its code a false file name. |
+| 3 | Eval is permission-gated | `wow_inspect` looks names up and runs nothing. `wow_eval` is checked as text by the helper, and the bridge runs it in an environment that refuses the same names when the code reaches them through `_G` or builds them while running. The environment's own metatables are closed, so the real global table cannot be taken out of them. With the player's yes the list shrinks to what is never allowed: gameplay, functions that run text as code, and slash commands (`/run` is one). An answer is at most twenty values and 256 KB. Tools are marked read-only or changing for the client's permission prompt. | `safety` 3 (four tests). `sim`: names put together at run time, a guarded namespace, a table of slash commands, the guard's metatables, a function left behind for a timer, a call that goes through with a yes, gameplay refused with a yes, too many values, too large an answer. | The guard works on names. It cannot see what a frame's methods and scripts do. Module code is not checked at all, because an addon may legitimately do these things; the skill tells Claude to ask before building one that does. |
+| 4 | No gameplay automation; nothing during combat | Code that names a gameplay function is never sent, with or without a yes, and the bridge blocks the same names. A scan of the tool's own code fails the build if it ever names an input, memory or capture API, or starts a program other than git, luacheck or reg. In combat, code and module changes wait and run when the fight ends; questions and screenshots are dropped; the reload button waits for the end of the fight and steps aside when one starts. The skills refuse automation up front (checked with a fresh agent in Phase 3). | `safety` 4 (two tests). `sim`: status answers in a fight, a question and a screenshot are refused, a change waits and goes in afterwards, no stray picture is taken, the reload button waits. | Nothing known. |
+| 5 | Session and version on every payload, a kill switch, a log budget | Every slot payload carries the protocol version and, for commands, the session. A command number runs once, numbers only go up, an expired command is skipped and reported, a stale knock is not answered, and an answer that was in the log before the question is discarded. A version mismatch is named in both directions. `/wcp off` stops slot loads and all output, drops what was waiting for a fight to end, and holds across reloads. The budget is set at setup (200 MB by default); when it is used up the bridge says so once, to the helper and to the player, and a reload gives it back. | `safety` 5 (four tests). `sim`: planted slot files for another session, another version, a used number, an old knock and an expired command; the kill switch, with no slot loaded and no byte written while off, across a reload, and during a fight with code waiting; a small budget running out. | The session id is not a secret. It keeps old files and other sessions out, not an addon that sets out to imitate the helper. |
+| 6 | Disclosure | The README says what the tool reads and that it becomes part of the Claude session, and links to SECURITY.md and docs/POLICY.md. SECURITY.md lists what is kept where on the computer and what is not defended. The bridge's entry in the game's AddOns list says what it is and how to switch it off. | `safety` 6. | Nothing known. |
+
+**What the review turned up,** all fixed in this phase:
+
+- An answer that was already in the log under a command's number was taken for its answer.
+  It could happen after the helper's own folder was reset while the game kept running.
+- The bridge's entry point could be called by anything at any time. It is now heard only
+  while the bridge loads that slot.
+- A question or a screenshot that arrived during a fight was run after it, for nobody. A
+  picture nobody was waiting for could land in the player's Screenshots folder.
+- `SlashCmdList`, `securecall` and `:Click()` were ways around the eval check that needed no
+  cleverness.
+- An expired command was skipped without a word, so the helper could give its number to the
+  next command, which the bridge would then ignore.
+- In a few answers the helper's own advice sat inside the data block, and in one a version
+  string from the game sat outside it.
+- A module that was loaded at login was not matched to its file, so deleting the file did
+  not remove the module until a reload. Module runtime 4 fixes it.
+
+**An independent review.** With the above done, a fresh agent was given the code and
+SECURITY.md and told to break four claims: outside text is sealed, numbers and names from
+outside cannot steer the helper, eval is gated, and the bridge acts only for the right sender,
+once, and not in combat. It ran its attempts against the real modules. Thirteen findings, all
+confirmed here and fixed except where noted:
+
+- **The eval guard gave away the real global table through its own metatable**, so
+  `getmetatable(_G).__newindex` followed by a name put together at run time reached any
+  function, the never-allowed ones included. The most serious finding. The metatables now
+  answer through functions and are closed.
+- `wow_status` put module file names the game reported into the helper's own sentence. Only
+  plain names are kept now.
+- A long line of spaces in another addon's manifest stalled the helper for minutes.
+- Registration as a workspace could be faked with a chunk name, and the simulation's test of
+  it passed for the wrong reason. The first registration now stands, and the test is right.
+  A determined addon can still get in first; SECURITY.md says so.
+- `/wcp off` during a fight did not drop the code that was waiting for the fight to end.
+- The reload button appeared in the middle of a fight.
+- One forged command number of 2^53 spoiled the helper's numbering for good, across restarts.
+- The source mirror's commit subject and git's error text were printed unsealed.
+- A request's deadline started over with every claimed new session, so it could be kept
+  waiting for ever.
+- A slot folder replaced by a link after setup was written through.
+- The text check let a library's wrapper method, a click written without `Click(`, the
+  function behind `/dump`, and, with a yes, `/run` through a slash command go by. The first
+  three are flagged now, and slash commands are never run.
+- One answer could be many megabytes, past the budget in a single step.
+- On Windows, git was started from inside the downloaded copy, where a program of that name
+  would have been run in its place. It is started from outside now.
+
+What held up under the same attempts: forging the marker or the tags of the sealed block,
+the clamps on ring, position and timing, the path and link checks, the lint hook's command
+line, `_G[...]` and `rawget`, closures run later by a timer, and stale, replayed, expired and
+wrong-session slots.
+
+**Still open:** the new bridge and runtime were installed on 2026-12-07 but not yet seen
+running in the real game: the character was logged out when the work finished. To check at
+the next login: the bridge reports in, modules are matched to their files (the client's own
+`debugstack` decides that), and the guard blocks a name put together at run time.
 
 ### Phase 5: ready for other people (3 to 4 sessions)
 

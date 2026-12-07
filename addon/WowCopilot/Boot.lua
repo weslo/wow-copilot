@@ -16,9 +16,16 @@ B.boot = Boot
 --   api.ListModules() -> { { name = "Clock", enabled = true, state = "enabled", error = nil }, ... }
 function WowCopilot.RegisterWorkspace(name, api)
     if type(name) ~= "string" or type(api) ~= "table" then return false end
+    -- The first registration under a name stands for the session. The addon registers while
+    -- it loads, so nothing that comes later can take its place.
+    if Boot.registry[name] then
+        if Boot.registry[name] == api then return true end
+        B.count("foreignRegistrations")
+        return false
+    end
     -- An addon may only register itself: the file that calls this has to live in the folder
-    -- of the addon it names. Otherwise any addon could take another one's place and be
-    -- handed its module code.
+    -- of the addon it names. This keeps one addon from taking another's place by mistake. It
+    -- does not stop an addon that sets out to: a chunk can be given any name.
     local ok, stack = pcall(debugstack, 2, 6, 0)
     local caller
     for line in (ok and type(stack) == "string" and stack or ""):gmatch("[^\n]+") do

@@ -15,7 +15,7 @@ import { DEFAULT_INTERFACE, detectGames, gamePaths, isGameDir, normalizeGameDir,
 import { homeDir, loadConfig, saveConfig } from './home.mjs';
 import { Link, LinkError } from './link.mjs';
 import { findSavedVariables, parseSavedVariables } from './savedvars.mjs';
-import { blockedNames, checkSideEffects } from './sidefx.mjs';
+import { NEVER, blockedNames, checkSideEffects } from './sidefx.mjs';
 import { crop, decodeTga, encodePng, frameBox, shrink } from './image.mjs';
 import { checkFolderName, describeAddon, follow, listAddons, readSaved, savedFiles, summarize } from './installed.mjs';
 import { MIRROR, defaultSourceDir, fetchSource, readSource, searchSource, sourceStatus } from './source.mjs';
@@ -149,8 +149,10 @@ function describeModules(workspaces, only) {
 }
 
 function explain(error) {
-  if (error instanceof LinkError || error instanceof ToolError || error.code === 'locked') return error.message;
-  return `${error.name}: ${error.message}`;
+  // `detail` is what another program said (git, say): it is passed on as outside text.
+  const detail = typeof error.detail === 'string' && error.detail !== '' ? `\n${FROM_GAME}\n${error.detail}` : '';
+  if (error instanceof LinkError || error instanceof ToolError || error.code === 'locked') return error.message + detail;
+  return `${error.name}: ${error.message}${detail}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -412,7 +414,8 @@ async function wowErrors(ctx, args) {
     const since = args.all ? 0 : (args.since_id ?? ctx.errorsSeen.get(session) ?? 0);
     const reply = await link.request({ kind: 'errors', since, limit: args.limit ?? 20 }, { timeoutMs: ctx.ms(15) });
     const errors = list(reply.errors);
-    if (session && errors.length) ctx.errorsSeen.set(session, Math.max(...errors.map((e) => e.id)));
+    const ids = errors.map((e) => Number(e?.id)).filter((id) => Number.isSafeInteger(id) && id >= 0);
+    if (session && ids.length) ctx.errorsSeen.set(session, Math.max(...ids));
     if (errors.length === 0) {
       return since > 0 ? `No new Lua errors since #${since} (${Number(reply.lastId) || 0} in all this session; pass all: true to see them again).`
         : 'No Lua errors, warnings or blocked actions this session.';
@@ -443,6 +446,7 @@ function describeEval(reply) {
     const results = list(reply.results);
     lines.push(`Ran in ${Number(reply.ms) || 0} ms and returned ${results.length} value(s).`, '', FROM_GAME);
     results.forEach((value, i) => lines.push(`${i + 1}: ${value}`));
+    if (Number(reply.more) > 0) lines.push(`(and ${Number(reply.more)} more value(s), not sent)`);
   } else {
     const where = reply.stage === 'compile' ? 'did not compile' : reply.stage === 'run' ? 'raised an error' : 'could not be run';
     lines.push(`The code ${where}.`, '', FROM_GAME, `Error: ${reply.error}`);
@@ -462,15 +466,8 @@ async function wowEval(ctx, args) {
   }
   if (typeof args.code !== 'string' || args.code.trim() === '') throw new ToolError('code is required: the Lua to run.');
   const flagged = checkSideEffects(args.code);
-  const automation = flagged.find((f) => f.category === 'gameplay');
-  if (automation) {
-    return `Not run. The code names ${automation.names.join(', ')}, which ${automation.what}. `
-      + 'wow-copilot builds interface; it does not play the game. Do not look for another way to do this.';
-  }
-  const dynamic = flagged.find((f) => f.category === 'dynamic');
-  if (dynamic) {
-    return `Not run. The code uses ${dynamic.names.join(', ')}, which ${dynamic.what}. Write the code out directly instead.`;
-  }
+  const never = flagged.find((f) => Object.hasOwn(NEVER, f.category));
+  if (never) return `Not run. The code names ${never.names.join(', ')}, which ${never.what}. ${NEVER[never.category]}`;
   if (flagged.length > 0 && !args.confirm_side_effects) {
     return ['Not run. The code names functions that act beyond the interface:',
       ...flagged.map((f) => `  ${f.names.join(', ')}: ${f.what}`),
@@ -530,13 +527,14 @@ async function reloadAndWait(ctx, { reason, waitSeconds, waitOnly }) {
     link.touchSession(bootId);
     try {
       await link.connect({ timeoutMs: ctx.ms(42) });
-      await link.request({ kind: 'reload', reason }, { timeoutMs: ctx.ms(15) });
+      const reply = await link.request({ kind: 'reload', reason }, { timeoutMs: ctx.ms(15) });
+      if (reply.waiting === 'combat') prompt = 'combat';
     } catch (error) {
       if (!(error instanceof LinkError)) throw error;
       prompt = error.message;
     }
   }
-  if (prompt !== 'shown' && prompt !== 'earlier') {
+  if (prompt !== 'shown' && prompt !== 'earlier' && prompt !== 'combat') {
     // The reload button could not be shown. A reload the player types still reports back.
     const hello = await link.waitForBoot(bootId, ctx.ms(5));
     return { hello, prompt, bootId };
@@ -546,6 +544,10 @@ async function reloadAndWait(ctx, { reason, waitSeconds, waitOnly }) {
 }
 
 function describeWaiting(result, waitSeconds) {
+  if (result.prompt === 'combat') {
+    return `The player is in combat, so the reload button waits: it appears on their screen when the fight ends (waited ${waitSeconds} s). `
+      + 'Call this tool again with wait_only: true to read the boot report once they have clicked it.';
+  }
   if (result.prompt !== 'shown' && result.prompt !== 'earlier') {
     return `The reload button could not be shown in the game: ${result.prompt}\n`
       + 'Ask the player to type /reload in the game (or to log in, if the game is not running). '
@@ -567,8 +569,15 @@ async function wowReload(ctx, args) {
 /** Remembers what the modules of the workspace addon are, as the game last reported them. */
 function rememberModules(ctx, workspace, state, workspaces, runtime) {
   const mine = workspaces?.[workspace.addon];
-  if (mine) state.modules = list(mine.modules).map((m) => ({ name: m.name, file: m.file }));
-  if (runtime) state.runtime = runtime;
+  // These come from the game and end up in the helper's own sentences ("not yet in the
+  // game: ..."), so only plain names are kept.
+  const plain = (value, shape) => (typeof value === 'string' && shape.test(value) && !value.includes('..') ? value : undefined);
+  if (mine) {
+    state.modules = list(mine.modules).slice(0, 300).map((m) => ({
+      name: plain(m?.name, /^[A-Za-z0-9_.-]{1,80}$/), file: plain(m?.file, /^[A-Za-z0-9_.\-/\\]{1,160}$/),
+    })).filter((m) => m.name || m.file);
+  }
+  if (runtime) state.runtime = Number(runtime) || undefined;
   saveApplied(ctx.home, workspace, state);
 }
 
@@ -893,12 +902,17 @@ function sourceDirOf(ctx) {
 
 function describeSource(ctx, status, dir) {
   const game = ctx.config().gameDir ? readBuildInfo(ctx.config().gameDir) : { version: null };
+  // The commit's subject is whatever the mirror's owner wrote. Only what was parsed out of it
+  // as numbers is said in the helper's own words; an unexpected subject goes after the mark.
+  const commit = /^[0-9a-f]{7,40}$/.test(String(status.commit)) ? status.commit : 'unknown';
+  const date = /^\d{4}-\d{2}-\d{2}/.test(String(status.date)) ? String(status.date).slice(0, 10) : 'an unknown date';
   const lines = [`Blizzard interface source: ${dir}`,
-    `It is at ${status.version ? `${status.version} (${status.build})` : status.subject}, commit ${status.commit} of ${String(status.date).slice(0, 10)}.`];
+    `It is at ${status.version ? `${status.version} (${status.build})` : 'a version its newest commit does not name in the usual way'}, commit ${commit} of ${date}.`];
   if (game.build && status.build) {
     lines.push(game.build === status.build ? 'That is the build of the installed game.'
       : `The installed game is ${game.version}: the copy is ${status.build < game.build ? 'older' : 'newer'}. action "fetch" brings it up to date, if the mirror has caught up.`);
   }
+  if (!status.version) lines.unseal = `The newest commit says: ${status.subject}`;
   return lines;
 }
 
@@ -912,8 +926,10 @@ async function wowSource(ctx, args) {
       config.sourceDir = dir;
       saveConfig(config, ctx.home);
     }
-    return [result.first ? 'Downloaded.' : result.updated ? 'Updated.' : 'Already up to date.', ...describeSource(ctx, result, dir),
-      'Search it with action "search", read from it with action "read". It is Blizzard’s code: learn from it, do not copy it into the addon.'].join('\n');
+    const described = describeSource(ctx, result, dir);
+    return [result.first ? 'Downloaded.' : result.updated ? 'Updated.' : 'Already up to date.', ...described,
+      'Search it with action "search", read from it with action "read". It is Blizzard’s code: learn from it, do not copy it into the addon.',
+      ...(described.unseal ? [FROM_GAME, described.unseal] : [])].join('\n');
   }
   const status = sourceStatus(dir);
   if (!status.present) {
@@ -921,7 +937,10 @@ async function wowSource(ctx, args) {
       : `Blizzard's interface source has not been downloaded yet. action "fetch" clones the public mirror (${MIRROR.url}, about 10 MB to download, 55 MB on disk) into ${dir}. `
         + 'Ask the player before doing that.';
   }
-  if (action === 'status') return describeSource(ctx, status, dir).join('\n');
+  if (action === 'status') {
+    const described = describeSource(ctx, status, dir);
+    return [...described, ...(described.unseal ? [FROM_GAME, described.unseal] : [])].join('\n');
+  }
   if (action === 'search') {
     if (typeof args.pattern !== 'string' || args.pattern === '') throw new ToolError('pattern is required: a regular expression to look for.');
     const found = searchSource(dir, { pattern: args.pattern, within: args.within, limit: args.limit ?? 40 });
@@ -1216,7 +1235,8 @@ export const TOOLS = [
       + '(frame sizes, anchors, whether an API exists) and for small experiments. The code runs with the player\'s interface, live: '
       + 'it must not send chat, mail, trades or invites, spend or delete anything, change settings, or act for the player in the game. '
       + 'Code that names such functions is not run unless the player agreed and confirm_side_effects is set, and the game side refuses the same functions '
-      + 'when code reaches them another way. Gameplay automation, and code that is put together while it runs (loadstring, RunScript, setfenv), is never run. '
+      + 'when code reaches them another way. Gameplay automation, slash commands, and code that is put together while it runs (loadstring, RunScript, setfenv) '
+      + 'are never run. At most 20 values come back. '
       + 'During combat the code waits until the fight ends. A loop that never ends freezes the game.',
     inputSchema: {
       type: 'object',
@@ -1296,6 +1316,6 @@ export async function callTool(ctx, name, args) {
     if (typeof result === 'string') return { text: sealOutsideText(result), images: [], isError: false };
     return { text: sealOutsideText(result.text), images: result.images || [], isError: false };
   } catch (error) {
-    return { text: explain(error), images: [], isError: true };
+    return { text: sealOutsideText(explain(error)), images: [], isError: true };
   }
 }

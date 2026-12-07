@@ -161,6 +161,10 @@ export class Link {
       return;
     }
     this.versionMismatch = undefined;
+    // Positions and command numbers are whole and of ordinary size. A line that says otherwise
+    // did not come from the bridge, and believing it would spoil the helper's own numbering.
+    const count = (value) => Number.isSafeInteger(value) && value >= 0 && value < 2 ** 40;
+    if (!count(body.c ?? 0) || !count(body.a ?? 0)) return;
     if (!this.last || this.last.session !== message.session) {
       this.written.clear();
       this.hello = null;
@@ -172,9 +176,9 @@ export class Link {
     const data = body.d && typeof body.d === 'object' ? body.d : {};
     if (body.t === 'hello') {
       this.hello = { ...data, session: message.session, stamp: message.stamp };
-    } else if (body.t === 'reply' && typeof data.id === 'number') {
+    } else if (body.t === 'reply' && count(data.id)) {
       this.replies.set(data.id, { session: message.session, data, stamp: message.stamp });
-    } else if (body.t === 'note' && typeof data.deferred === 'number') {
+    } else if (body.t === 'note' && count(data.deferred)) {
       this.notes.set(data.deferred, { ...data, stamp: message.stamp });
     } else if (body.t === 'note' && data.budget) {
       this.budgetGone = message.session;
@@ -323,6 +327,9 @@ export class Link {
     const signature = (session) => `${session}:${id}`;
     let deadline = null;
     let lastWindow = null;
+    // A new session (the player reloaded) restarts the wait. This is the end of all waiting,
+    // however many times that happens: a reload and a fresh start fit in it once, with room.
+    const giveUpAt = Date.now() + 2 * timeoutMs + 60000 / this.scale;
     for (;;) {
       this.catchUp();
       const reply = this.replies.get(id);
@@ -355,7 +362,7 @@ export class Link {
         const every = pollInterval(idle, known.timing);
         deadline = Date.now() + timeoutMs + ((every * 1.5 + 2) * 1000) / this.scale;
       }
-      if (Date.now() > deadline) {
+      if (Date.now() > deadline || Date.now() > giveUpAt) {
         const note = this.notes.get(id);
         if (note) {
           throw new LinkError('deferred', note.dropped

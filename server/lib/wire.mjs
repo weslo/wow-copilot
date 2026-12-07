@@ -63,7 +63,6 @@ export class LogTail {
     this.partial = '';
     this.head = null;
     this.resets = 0;
-    this.growth = [];
   }
 
   /** Skip what is in the file now. */
@@ -105,7 +104,6 @@ export class LogTail {
       const buffer = Buffer.allocUnsafe(want);
       const got = fs.readSync(fd, buffer, 0, want, this.offset);
       this.offset += got;
-      this.growth.push({ t: now, size: this.offset, bytes: got });
       // latin1 keeps every byte as one character, so a line split never corrupts anything.
       const text = this.partial + buffer.toString('latin1', 0, got);
       const pieces = text.split('\n');

@@ -146,8 +146,13 @@ C.status = status
 -- helper's own check reads the code as text; this stops the same functions when the code
 -- reaches them in a way that check cannot read, such as _G["Send" .. "ChatMessage"].
 -- It is a second guard rail, not a sandbox: it cannot see what a frame's own methods do.
+--
+-- The real global table must not be reachable from inside: every metatable here answers
+-- through functions, never by naming the table, and is closed to getmetatable.
+local realG = _G
+
 local function guard(blocked, env)
-    if type(blocked) ~= "table" then return setmetatable(env, { __index = _G, __newindex = _G }) end
+    if type(blocked) ~= "table" then blocked = {} end
     local globals, wholeSpaces, members = {}, {}, {}
     for _, name in ipairs(type(blocked.globals) == "table" and blocked.globals or {}) do globals[name] = true end
     for _, name in ipairs(type(blocked.namespaces) == "table" and blocked.namespaces or {}) do wholeSpaces[name] = true end
@@ -161,7 +166,9 @@ local function guard(blocked, env)
             error("wow-copilot blocked " .. name .. ": it acts beyond the interface, and the player has not agreed to that", 2)
         end
         -- A blocked table (SlashCmdList, say) refuses to be read, written or called.
-        if type(_G[name]) == "table" then return setmetatable({}, { __index = stop, __newindex = stop, __call = stop }) end
+        if type(realG[name]) == "table" then
+            return setmetatable({}, { __index = stop, __newindex = stop, __call = stop, __metatable = false })
+        end
         return stop
     end
     local proxies = {}
@@ -175,7 +182,8 @@ local function guard(blocked, env)
                     end
                     return real[key]
                 end,
-                __newindex = real,
+                __newindex = function(_, key, value) real[key] = value end,
+                __metatable = false,
             })
             proxies[space] = known
         end
@@ -185,11 +193,12 @@ local function guard(blocked, env)
         __index = function(_, key)
             if key == "_G" then return env end -- so _G["Name"] is checked like Name
             if globals[key] then return refuse(key) end
-            local value = _G[key]
+            local value = realG[key]
             if type(value) == "table" and (wholeSpaces[key] or members[key]) then return proxy(key, value) end
             return value
         end,
-        __newindex = _G,
+        __newindex = function(_, key, value) realG[key] = value end,
+        __metatable = false,
     })
 end
 
@@ -231,7 +240,10 @@ local function runEval(cmd)
             return
         end
         out.ok = true
-        local results = { n = select("#", ...) }
+        -- The first twenty values are described; a snippet that returns thousands gets a count.
+        local total = select("#", ...)
+        local results = { n = math.min(total, 20) }
+        if total > results.n then out.more = total - results.n end
         for i = 1, results.n do
             -- A value that cannot be described (a secret used as a table key, say) must not
             -- lose the other results.
@@ -321,8 +333,9 @@ function handlers.screenshot(cmd)
 end
 
 function handlers.reload(cmd)
-    B.ui.showReload(type(cmd.reason) == "string" and cmd.reason or nil)
-    return { ok = true, shown = true, combat = B.inCombat() }
+    -- During a fight the window waits: it appears when the fight ends.
+    local shown = B.ui.showReload(type(cmd.reason) == "string" and cmd.reason or nil)
+    return { ok = true, shown = shown, waiting = (not shown) and "combat" or nil, combat = B.inCombat() }
 end
 
 local function execute(cmd)
@@ -350,5 +363,12 @@ end
 B.on("PLAYER_REGEN_ENABLED", function()
     local waiting = C.deferred
     C.deferred = {}
+    -- Switched off during the fight: what was waiting is dropped, not run.
+    if not B.enabled() then return end
     for i = 1, #waiting do execute(waiting[i]) end
 end)
+
+-- The kill switch empties the queue at once, too.
+function C.forget()
+    C.deferred = {}
+end

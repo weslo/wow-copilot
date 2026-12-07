@@ -34,6 +34,7 @@ L.reserve = math.min(100, math.floor(B.ring / 10)) -- slots kept back from idle 
 L.budget = B.budgetMB * 1024 * 1024 -- log bytes per session before the bridge goes quiet
 
 local CHUNK = 3800                  -- hex digits per log line; the client cuts lines near 4,089 bytes
+local MAX_MESSAGE = 256 * 1024      -- bytes of JSON in one message; twice that in the log
 local FILLER = "WCPF" .. string.rep("0", 3996)
 local FILLER_LINES = 13             -- 13 x 4,000 bytes is more than the 49,152-byte flush threshold
 
@@ -93,6 +94,19 @@ local function emit(kind, data)
         v = B.protocol, t = kind, s = B.session, q = L.seq, c = L.cursor, a = L.lastCommand,
         e = time(), d = data,
     })
+    if #json > MAX_MESSAGE then
+        -- No single answer may flood the log. The helper gets a short one that says so.
+        local size = math.floor(#json / 1024)
+        local short = { tooLarge = size }
+        if kind == "reply" and type(data) == "table" then
+            short = { id = data.id, kind = data.kind, ok = false, stage = "bridge",
+                error = "the answer was too large to send (" .. size .. " KB). Ask for less at a time." }
+        end
+        json = Json.encode({
+            v = B.protocol, t = kind, s = B.session, q = L.seq, c = L.cursor, a = L.lastCommand,
+            e = time(), d = short,
+        })
+    end
     local sum = adler32(json)
     local hex = json:gsub(".", HEX)
     local parts = math.max(1, math.ceil(#hex / CHUNK))
@@ -284,8 +298,10 @@ arm = function()
         end
         L.quietLoads = L.quietLoads + 1
         L.inPoll = true
-        local more = L.poll()
+        local ok, more = pcall(L.poll)
         L.inPoll = false
+        -- A fault in one load must not end the loading: the next slot is tried as usual.
+        if not ok then more = L.cursor < B.ring end
         if more then arm() end
     end)
 end

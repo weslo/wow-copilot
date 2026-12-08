@@ -336,7 +336,14 @@ export function unlinkWorkspace(gameDir, name, addonDir) {
   const state = linkState(addons, name);
   if (!state.exists) return { unlinked: false, reason: 'there is no such entry in AddOns' };
   if (!state.link) return { unlinked: false, reason: 'the entry in AddOns is a real folder, not a link' };
-  if (state.target && !samePath(state.target, fs.realpathSync(addonDir))) {
+  let real = null;
+  try {
+    real = fs.realpathSync(addonDir);
+  } catch {
+    // The workspace folder is gone. Then a link whose own target is gone may be its
+    // leftover, but one that points somewhere is not this workspace's.
+  }
+  if (state.target && (real === null || !samePath(state.target, real))) {
     return { unlinked: false, reason: `the link points somewhere else: ${state.target}` };
   }
   // rmdir removes a junction or a directory link without following it; it cannot remove a

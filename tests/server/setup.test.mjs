@@ -95,7 +95,7 @@ test('only a Forever folder is set up; other clients are named and left alone', 
   const ctx = context(home);
   const refused = await callTool(ctx, 'wow_setup', { game_dir: retail });
   assert.equal(refused.isError, true);
-  assert.match(refused.text, /is the Retail client\. wow-copilot works with WoW: Forever only for now, and nothing was written\. Forever is in /);
+  assert.match(refused.text, /is the Retail client\. wow-copilot works with WoW: Forever only for now\. Forever is in .*_forever_\. Nothing was written\./);
   assert.deepEqual(fs.readdirSync(addonsDir(retail)), [], 'nothing was written into the Retail folder');
   assert.ok(!fs.existsSync(path.join(home, 'config.json')));
 
@@ -368,7 +368,7 @@ test('an uninstall says what it will remove, removes only that, and leaves the p
   const lock = path.join(home, `lock-${gameKey(forever)}.json`);
   fs.writeFileSync(lock, JSON.stringify({ pid: process.ppid, at: Date.now() }));
   const busy = await callTool(ctx, 'wow_uninstall', { confirm: true });
-  assert.match(busy.text, /Another wow-copilot helper .* is driving this game right now\. .*nothing was removed\./);
+  assert.match(busy.text, /^Nothing was removed:\n {2}- Another wow-copilot helper .* is driving this game right now\./);
   assert.equal(fs.readdirSync(dir).length, 53);
   fs.rmSync(lock);
 
@@ -493,7 +493,134 @@ test('a bridge that has never been loaded gets a first-time hint, not advice tha
   assert.match(later.text, /Fix: Start the game with the bridge enabled, or type \/wcp in game\./);
   assert.ok(!hint.test((await callTool(fast(), 'wow_status', {})).text));
   // Nothing set up and nothing kept: an uninstall has nothing to offer.
-  assert.match((await callTool(context(path.join(temp('wcp-home-'), 'gone')), 'wow_uninstall', {})).text, /^Nothing of wow-copilot is left in a game folder or in the helper's own folder\./);
+  assert.match((await callTool(context(path.join(temp('wcp-home-'), 'gone')), 'wow_uninstall', {})).text,
+    /^Nothing of wow-copilot was found in a game folder, and the helper has no folder of its own\./);
+});
+
+test('an uninstall for one game folder leaves another one whole, and finds a bridge whose settings are gone', async () => {
+  const first = fakeGame();
+  const second = fakeGame();
+  const home = temp('wcp-home-');
+  const ctx = context(home);
+  for (const dir of [first, second]) assert.equal((await callTool(ctx, 'wow_setup', { game_dir: dir, ring_size: 50 })).isError, false);
+  const count = (dir) => fs.readdirSync(addonsDir(dir)).length;
+
+  // Forgetting is for the whole computer. It waits while another game folder has a bridge.
+  const plan = await callTool(ctx, 'wow_uninstall', { game_dir: first, forget: true });
+  assert.match(plan.text, /^An uninstall cannot run as asked\. Nothing has been removed\. In the way:\n {2}- forget would delete the settings for .* as well, where the bridge is still installed\. Uninstall there first/);
+  const refused = await callTool(ctx, 'wow_uninstall', { game_dir: first, forget: true, confirm: true });
+  assert.equal(refused.isError, true);
+  assert.match(refused.text, /^Nothing was removed:\n {2}- forget would delete the settings for /);
+  assert.deepEqual([count(first), count(second), Object.keys(loadConfig(home).games).length], [51, 51, 2]);
+
+  // Without it, one game folder goes and the other keeps its bridge, its settings and its lock.
+  const lock = path.join(home, `lock-${gameKey(second)}.json`);
+  fs.writeFileSync(lock, JSON.stringify({ pid: process.ppid, at: Date.now() }));
+  const one = await callTool(ctx, 'wow_uninstall', { game_dir: first, confirm: true });
+  assert.equal(one.isError, false, one.text);
+  assert.match(one.text, /Kept: the helper's own folder .* It is still needed for /);
+  assert.deepEqual([count(first), count(second)], [0, 51]);
+  assert.deepEqual(Object.keys(loadConfig(home).games), [second]);
+  assert.ok(fs.existsSync(lock), 'the other helper\'s lock is not touched');
+  // Nor is forgetting done under another running helper, whichever folder it drives.
+  const busy = await callTool(ctx, 'wow_uninstall', { game_dir: second, forget: true, confirm: true });
+  assert.match(busy.text, /Another wow-copilot helper \(process \d+\) is driving this game right now/);
+  assert.equal(count(second), 51);
+  fs.rmSync(lock);
+
+  // The helper's folder was deleted by hand while the bridge is still in the game folder.
+  // The helper has no settings to go by, so it looks, and does not say that nothing is left.
+  const lost = context(path.join(temp('wcp-home-'), 'deleted'));
+  await lookingIn([path.dirname(second)], async () => {
+    const found = await callTool(lost, 'wow_uninstall', {});
+    assert.match(found.text, /The helper's settings are gone, but its bridge was found in .*_forever_\./);
+    assert.match(found.text, /51 folder\(s\), the bridge addon WowCopilot and its slots\./);
+    assert.equal((await callTool(lost, 'wow_uninstall', { confirm: true })).isError, false);
+    assert.equal(count(second), 0);
+    assert.match((await callTool(lost, 'wow_uninstall', {})).text, /^Nothing of wow-copilot was found in a game folder/);
+  });
+
+  // A file named like the helper's settings that is something else: the folder is not taken for the helper's.
+  const shared = temp('wcp-shared-');
+  fs.writeFileSync(path.join(shared, 'config.json'), JSON.stringify({ name: 'another program', theme: 'dark' }));
+  fs.writeFileSync(path.join(shared, 'state.json'), '{}');
+  const other = await callTool(context(shared), 'wow_uninstall', { forget: true, confirm: true });
+  assert.match(other.text, /config\.json is not the helper's settings file, so that folder is not taken for the helper's own and nothing in it is deleted/);
+  assert.deepEqual(fs.readdirSync(shared).sort(), ['config.json', 'state.json']);
+});
+
+test('settings keep working when a workspace or a game folder has moved', async () => {
+  const forever = fakeGame();
+  const home = temp('wcp-home-');
+  const parent = temp('wcp-ws-');
+  const old = path.join(parent, 'old-place');
+  const moved = path.join(parent, 'new-place');
+  assert.equal((await callTool(context(home), 'wow_setup', { game_dir: forever, workspace_dir: old, addon_name: 'MyUI', ring_size: 50 })).isError, false);
+
+  // The workspace folder is moved. Its link now points at nothing; the player links again from the new place.
+  fs.renameSync(old, moved);
+  const dangling = await callTool(context(home, moved), 'wow_uninstall', { unlink: true });
+  assert.match(dangling.text, /Left alone: AddOns\\MyUI is a link, but the folder it pointed to is gone\./);
+  fs.rmdirSync(path.join(addonsDir(forever), 'MyUI'));
+  assert.equal((await callTool(context(home, moved), 'wow_link', {})).isError, false);
+  assert.equal(Object.keys(loadConfig(home).workspaces).length, 2, 'the settings now name both places');
+  // An uninstall goes through all the same: the link is listed once, and the entry for the old place is dropped.
+  const plan = await callTool(context(home, moved), 'wow_uninstall', { unlink: true });
+  assert.equal(plan.text.split('The link AddOns\\MyUI').length - 1, 1, plan.text);
+  const done = await callTool(context(home, moved), 'wow_uninstall', { unlink: true, confirm: true });
+  assert.equal(done.isError, false, done.text);
+  assert.match(done.text, /The link AddOns\\MyUI\. The workspace .*new-place is untouched\./);
+  assert.deepEqual(fs.readdirSync(addonsDir(forever)), []);
+  assert.deepEqual([loadConfig(home).games, loadConfig(home).workspaces], [{}, {}]);
+  assert.ok(fs.existsSync(path.join(moved, 'MyUI', 'MyUI.toc')));
+
+  // The game is moved to another drive. The tools say what to do, and setup at the new place puts it right.
+  const before = fakeGame();
+  const root = path.join(temp('wcp-ws-'), 'ui');
+  assert.equal((await callTool(context(home), 'wow_setup', { game_dir: before, workspace_dir: root, addon_name: 'TwoUI', ring_size: 50 })).isError, false);
+  const after = path.join(temp('wcp-moved-'), 'World of Warcraft', '_forever_');
+  fs.mkdirSync(path.dirname(path.dirname(after)), { recursive: true });
+  fs.renameSync(path.dirname(before), path.dirname(after));
+  const stuck = await callTool(context(home, root), 'wow_apply', {});
+  assert.match(stuck.text, /The recorded game folder no longer exists: .*If the game moved, run wow_setup with the new game_dir and this workspace_dir/);
+  const again = await callTool(context(home, root), 'wow_setup', { game_dir: after, workspace_dir: root });
+  assert.equal(again.isError, false, again.text);
+  assert.match(again.text, /Forgotten: the game folder .*, which no longer exists\./);
+  assert.deepEqual(Object.keys(loadConfig(home).games), [after]);
+  assert.equal(context(home, root).gameDir(), after, 'the workspace goes with the game that is there');
+
+  // A game folder that was removed altogether is taken out of the settings by an uninstall, with or without its name.
+  const third = fakeGame();
+  assert.equal((await callTool(context(home), 'wow_setup', { game_dir: third, ring_size: 50 })).isError, false);
+  fs.rmSync(path.dirname(third), { recursive: true, force: true });
+  assert.equal(context(home, root).gameDir(), after, 'a folder that is gone is passed over while another is there');
+  const gone = await callTool(context(home), 'wow_uninstall', { game_dir: third });
+  assert.match(gone.text, /The game folder .* no longer exists, so there is nothing to remove from it\. It would be taken out of the settings\./);
+  assert.equal((await callTool(context(home), 'wow_uninstall', { game_dir: third, confirm: true })).isError, false);
+  assert.deepEqual(Object.keys(loadConfig(home).games), [after]);
+
+  // The same workspace folder, spelled another way, is the same workspace.
+  const second = fakeGame();
+  assert.equal((await callTool(context(home), 'wow_setup', { game_dir: second, ring_size: 50 })).isError, false);
+  assert.equal(loadConfig(home).game, second);
+  if (process.platform !== 'linux') {
+    const odd = root.toUpperCase() === root ? root.toLowerCase() : root.toUpperCase();
+    assert.equal(context(home, odd).gameDir(), after, 'not the game folder that was set up last');
+    assert.equal((await callTool(context(home, odd), 'wow_link', {})).isError, false);
+    assert.equal(Object.keys(loadConfig(home).workspaces).length, 1, 'and it is not recorded twice');
+  }
+  assert.equal(context(home, root + path.sep).gameDir(), after);
+
+  // Settings from before 0.5 that name another client's folder: nothing is driven there.
+  const retail = addFlavor(fakeGame(), '_retail_');
+  const legacy = temp('wcp-home-');
+  fs.writeFileSync(path.join(legacy, 'config.json'), JSON.stringify({ v: 1, gameDir: retail, ring: 50 }));
+  const refused = await callTool(context(legacy), 'wow_eval', { code: 'return 1' });
+  assert.match(refused.text, /is the Retail client\. wow-copilot works with WoW: Forever only for now\..*wow_uninstall with that game_dir takes the bridge out again\./);
+  assert.match((await callTool(context(legacy), 'wow_setup', {})).text, /is the Retail client\..*Nothing was written\./);
+  // A layout number written as text is still the current layout.
+  fs.writeFileSync(path.join(legacy, 'config.json'), JSON.stringify({ v: '2', games: { [forever]: { ring: 50 } }, game: forever, workspaces: {} }));
+  assert.deepEqual(Object.keys(loadConfig(legacy).games), [forever]);
 });
 
 test('with several accounts the newest saved file counts, and the doctor says how many there are', async () => {

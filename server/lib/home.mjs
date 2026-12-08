@@ -45,7 +45,9 @@ export function upgradeConfig(raw) {
   if (Number(config.v) > CONFIG_VERSION) {
     throw new Error(`The wow-copilot settings were written by a newer version of the plugin (layout ${config.v}; this one reads up to ${CONFIG_VERSION}). Update the plugin.`);
   }
-  if (config.v === CONFIG_VERSION) {
+  // A file edited by hand may carry the number as text.
+  if (Number(config.v) === CONFIG_VERSION) {
+    config.v = CONFIG_VERSION;
     return { ...config, games: plain(config.games), workspaces: plain(config.workspaces), game: typeof config.game === 'string' ? config.game : null };
   }
   const { gameDir, ring, logBudgetMB, installId, interface: interfaceVersion, workspaces, v: _v, ...rest } = config;

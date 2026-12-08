@@ -21,7 +21,7 @@ export const CHECKS = {
   'errors.where': 'An error in code loaded from text names its place',
   guard: 'The eval guard stops a blocked function however its name is put together',
   slots: 'Every slot loaded this session ran',
-  saved: 'Saved data has come back after a reload',
+  saved: 'Saved data comes back after a reload',
   'api.locals': 'Variables of a failing function can be read',
   'api.secret': 'Secret values can be recognised',
   'api.mouse': 'The game says what is under the mouse',
@@ -29,6 +29,8 @@ export const CHECKS = {
 
 /** Checks whose failure costs a convenience, not the tool. */
 const NICE_TO_HAVE = new Set(['api.locals', 'api.secret', 'api.mouse']);
+/** Checks that one session cannot settle: not passed yet is not the same as failed. */
+export const NOT_KNOWN_YET = new Set(['saved']);
 
 /** "1.60.1.71309" from what GetBuildInfo returned, or null when it does not look like one. */
 export function buildOf(build) {
@@ -68,8 +70,9 @@ export async function runSelftest(link, { timeoutMs = 15000, scale = 1 } = {}) {
 
 /** What is kept in the settings: enough to say later what was checked, when, and how it went. */
 export function recordOf(result, now = new Date()) {
+  const two = (n) => String(n).padStart(2, '0');
   return {
-    build: result.build, bridge: result.bridge, at: now.toISOString().slice(0, 10), checks: result.checks.length,
+    build: result.build, bridge: result.bridge, at: `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`, checks: result.checks.length,
     failed: result.checks.filter((check) => !check.ok && !check.optional).map((check) => check.id),
     missing: result.checks.filter((check) => !check.ok && check.optional).map((check) => check.id),
   };
@@ -79,7 +82,10 @@ export function recordOf(result, now = new Date()) {
 export function summarize(record) {
   const what = `client build ${record.build ?? '(unknown)'} with bridge ${record.bridge ?? '(unknown)'}`;
   const names = (ids) => ids.filter((id) => Object.hasOwn(CHECKS, id)).map((id) => CHECKS[id]).join('; ');
-  const extras = record.missing?.length ? ` Not available, and not needed: ${names(record.missing)}.` : '';
+  const open = (record.missing || []).filter((id) => NOT_KNOWN_YET.has(id));
+  const absent = (record.missing || []).filter((id) => !NOT_KNOWN_YET.has(id));
+  const extras = (open.length ? ` Not known yet: ${names(open).toLowerCase()}. The next reload that Claude asks for settles it.` : '')
+    + (absent.length ? ` Not available, and not needed: ${names(absent)}.` : '');
   if (!record.failed?.length) return `Self-test for ${what}, ${record.at}: everything wow-copilot needs is there (${record.checks} checks).${extras}`;
   return `Self-test for ${what}, ${record.at}: ${record.failed.length} of ${record.checks} checks FAILED: ${names(record.failed)}.${extras} `
     + 'A game patch may have changed what addons can do. wow_doctor with selftest: true shows the details; tell the player what no longer works.';

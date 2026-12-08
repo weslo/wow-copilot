@@ -335,7 +335,8 @@ def main():
         # --- The self-test: run once for a client build the helper has not met ---------
         expect("the first contact brings a self-test", out, "This is the first contact with this client build",
                "Self-test for client build 1.60.1.99999 with bridge", "everything wow-copilot needs is there (15 checks)",
-               "Not available, and not needed: Saved data has come back after a reload; Secret values can be recognised.")
+               "Not known yet: saved data comes back after a reload. The next reload that Claude asks for settles it.",
+               "Not available, and not needed: Secret values can be recognised.")
         check("the self-test is the helper's own words, outside the block of game text", out.index("Self-test for") < out.index("<game-data"))
         out = tool("status")
         check("it is not run again for the same build", "Self-test" not in out)
@@ -694,9 +695,9 @@ def main():
         expect("lost saved data is noticed", out, "The interface reloaded", "Saved data did not come back after this reload")
         check("in the helper's own words", out.index("Saved data did not come back") < out.index("<game-data"))
         out = tool("status")
-        expect("and it stays in view", out, "FAILED: Saved data has come back after a reload")
+        expect("and it stays in view", out, "FAILED: Saved data comes back after a reload")
         out = tool("status")
-        expect("also after the bridge has looked again in this session", out, "FAILED: Saved data has come back after a reload")
+        expect("also after the bridge has looked again in this session", out, "FAILED: Saved data comes back after a reload")
         runner.auto_reload = True
         out = tool("reload", reason="And once more, with saved data kept.")
         runner.auto_reload = False

@@ -9,9 +9,11 @@
   module was built on another installed addon's data, and a fresh agent given only the
   skills turned down what the engine forbids. Phase 4 is done as well, the same day: every
   item of the security list in section 4 has tests, an independent review found thirteen
-  problems that are now fixed, and [SECURITY.md](SECURITY.md) is the threat model. Its new
-  bridge was seen running in the real game the same day, with one check there still open
-  (see Phase 4). Next is Phase 5.
+  problems that are now fixed, and [SECURITY.md](SECURITY.md) is the threat model. Phase 5
+  is built, also on 2026-12-07: the plugin installs from GitHub into a clean Claude Code
+  configuration, finds the game, plans before it writes, updates with one reload, checks
+  itself on every new game build and can be removed again. Its exit is still open, because
+  it needs a person other than the author on another computer (see Phase 5).
 
 Names: the repo and Claude Code plugin are `wow-copilot`; the in-game bridge addon is
 `WowCopilot`, with helper slots `WowCopilot_Slot_NNNN`.
@@ -566,19 +568,82 @@ wrong-session slots.
 
 **Still open:**
 
-- The game-side guard refusing a name put together at run time is checked in the simulation
-  only. In the real game that check needs code written to get past the helper's own text
-  check, and the permission system of the session that did this work would not let the agent
-  run it. It is the owner's to run or to allow.
 - The kill switch typed by the player (`/wcp off`, `/wcp on`). Eval no longer runs slash
   commands, so the helper cannot try it.
 
-### Phase 5: ready for other people (3 to 4 sessions)
+**Closed in Phase 5:** the game-side guard refusing a name put together at run time had been
+checked in the simulation only, because checking it in the real game from outside meant
+writing code to get past the helper's own text check. The bridge now checks it on itself: its
+self-test tries the guard on two things made for the test, and that check passed in the real
+client on 2026-12-07.
+
+### Phase 5: ready for other people (built 2026-12-07; the exit needs another person)
 
 - Marketplace packaging, `userConfig`, guided setup, multiple accounts and game flavours.
 - Capability self-test that re-runs when the game build changes.
 - Tests and CI, protocol version handshake between server and bridge, update and uninstall flows.
 - **Exit:** someone else installs it on a clean machine from the README alone.
+
+**What was built** (version 0.5.0 of the plugin, the helper and the bridge):
+
+| Plan item | What it became |
+|---|---|
+| Marketplace packaging | The README's two commands, `claude plugin marketplace add` and `claude plugin install`, were run against a clean Claude Code configuration, from GitHub and from a clone: the plugin is enabled and its server connects. Tests hold the manifests, hooks, skills, the bridge's file list and the three version numbers to each other. |
+| `userConfig` | Not used. Section 8 has the decision and the reason. |
+| Guided setup | `wow_setup` with `plan: true` writes nothing and says what would be written, what would change in numbers, and what stands in the way. Everything is checked before the first write, so a setup that cannot finish does not start. |
+| Finding the game | The launcher's own list of installed games is read, then the registry, then the usual folders. A game folder that moves is forgotten when setup runs at the new place. |
+| Several game folders | Settings, link state and the lock are per game folder; a workspace belongs to the one it is linked into. Settings from before 0.5 are carried over. |
+| Game flavours | Forever only. Retail and Classic folders are recognised, named and refused (section 8). |
+| Several accounts | The bridge loads for each, the newest saved file counts, and `/wcp off` is per account. Documented, and shown by setup and the doctor. |
+| Self-test on a new build | `Selftest.lua` in the bridge, asked for once per client build and bridge version after the first tool call the game answers. It only looks. A failed check stays in the status and is made again in each new session. Whether saved data survives a reload is settled after a reload the helper asked for. |
+| Version handshake | Every protocol version answers a knock and shows its reload button for any other, and runs nothing else. The helper names the bridge that is running and says whether setup or only a reload is missing. |
+| Update flow | A session-start hook says what is out of step. Setup brings the bridge, the slots, an untouched `Runtime.lua` and the interface numbers up to date, and saves what it changed in the workspace as a checkpoint. One reload click loads it. |
+| Uninstall flow | `wow_uninstall` lists first and removes with `confirm: true`: the bridge and slots, on request the link and the helper's own files. It never touches a workspace, another addon or the game's WTF folder. |
+| Tests and CI | 73 unit tests and the end-to-end simulation, which gained scenarios for an update across protocol versions, the self-test, a simulated patch and lost saved data. A CI workflow runs them on Windows and Linux. The tests can no longer find a real game. |
+| Skills | `setup` plans first; new `update` and `uninstall`; `doctor` covers the self-test. |
+
+**How it was checked:**
+
+- **A trial run from the README.** A fresh agent, given the README and a stand-in machine
+  (a clean Claude Code configuration, an empty settings folder, a game folder with no game in
+  it), went through install, setup, the doctor, a simulated game patch, uninstall and removing
+  the plugin. The main path went through as written. It found ten rough edges, all fixed: undo
+  was broken for anyone who had only just installed git, because git refuses to commit without
+  a name and nothing said why; a workspace made before git was installed never became a
+  repository; the plan did not say what would change; setup left an uncommitted change in the
+  workspace; and the advice for a bridge that had never been loaded could not work yet.
+- **An independent review** of the code found sixteen problems, fourteen of them reproduced.
+  All are fixed, with tests. The most serious: an uninstall with `forget` for one game folder
+  deleted the settings of every other one, and another running helper's lock; an uninstall
+  said nothing was left without looking, when the bridge was still installed; one with
+  `unlink` crashed after removing the bridge when a workspace had moved; the setup plan told
+  every newcomer that git was not installed; setup rewrote the addon's TOC to a built-in
+  number when the launcher's record could not be read; a placeholder git identity was written
+  where it would outlive the advice to replace it; a workspace inside the player's own
+  repository got a second repository planted in it; the self-test ran during combat and two
+  of its checks could never fail; CI would have failed on Node 20; and git, luacheck and reg
+  were started by bare name from the project folder, where Windows looks first.
+- **In the real game, 2026-12-07.** The installed bridge 0.4.0 was updated by the flow the
+  README describes: the session-start note named what was out of step, the plan said what
+  setup would do, setup installed 0.5.0 and carried the settings over to the new layout, the
+  helper asked the old bridge for its reload button, and one click loaded the new one. The
+  self-test then ran in the real client for the first time and passed all fifteen checks,
+  the eval guard among them.
+
+**Still open:**
+
+- **The exit.** Nobody but the author has installed it, and no computer but the author's has
+  run it. The trial run is a stand-in for that, not the thing itself.
+- **CI has not run.** It needs a push. Until then Linux and Node 20 are covered by reading only.
+- **A conversation in a fresh Claude Code session** with the plugin installed: whether the
+  session-start note reaches Claude, and whether plain requests ("set up wow-copilot") bring
+  up the right skill. The command line's login had expired when this was tried.
+- **Saved data after a reload, in the real game.** The check runs at the next reload the
+  helper asks for; the first session with the new bridge had nothing to compare with.
+- **macOS** is untested, and is listed under Later.
+- **Known limits, left as they are:** two game clients started from one game folder both
+  load the bridge, and the helper talks to whichever said hello last. A reload button asked
+  of a bridge of another protocol version cannot be confirmed, and a second request can miss.
 
 ### Phase 6: publishing what users build (1 to 2 sessions)
 

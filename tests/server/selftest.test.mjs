@@ -49,17 +49,19 @@ test('what is remembered and said about a self-test is the helper\'s own words',
     ok: true, bridge: '0.5.0', build: ['1.60.2', '72000'],
     checks: all({ 'api.screenshot': { ok: false, detail }, guard: { ok: false, detail }, 'api.secret': { ok: false, optional: true }, saved: { ok: false, optional: true, detail } }),
   }));
-  const record = recordOf(result, new Date('2026-12-08T10:00:00Z'));
+  const record = recordOf(result, new Date(2026, 11, 8, 23, 30));
   assert.deepEqual(record, {
     build: '1.60.2.72000', bridge: '0.5.0', at: '2026-12-08', checks: Object.keys(CHECKS).length,
     failed: ['api.screenshot', 'guard'], missing: ['saved', 'api.secret'],
   });
   const said = summarize(record);
   assert.match(said, /^Self-test for client build 1\.60\.2\.72000 with bridge 0\.5\.0, 2026-12-08: 2 of 15 checks FAILED: The game can take its own screenshot; The eval guard stops/);
-  assert.match(said, /Not available, and not needed: Saved data has come back after a reload; Secret values can be recognised\./);
+  assert.match(said, /Not known yet: saved data comes back after a reload\. The next reload that Claude asks for settles it\. Not available, and not needed: Secret values can be recognised\./);
   assert.ok(!JSON.stringify(record).includes(detail) && !said.includes(detail), 'nothing the game wrote is kept or repeated');
   // Ids in a record that this helper does not know (a file someone edited) are not printed.
   assert.ok(!summarize({ ...record, failed: ['<script>', 'guard'] }).includes('<script>'));
-  assert.match(summarize(recordOf(await runSelftest(linkThatSays({ ok: true, bridge: '0.5.0', build: ['1.60.2', '72000'], checks: all() })), new Date('2026-12-08'))),
+  // The day is the player's own, not the day in another time zone.
+  assert.equal(recordOf(result, new Date(2026, 11, 8, 0, 5)).at, '2026-12-08');
+  assert.match(summarize(recordOf(await runSelftest(linkThatSays({ ok: true, bridge: '0.5.0', build: ['1.60.2', '72000'], checks: all() })), new Date(2026, 11, 8, 12))),
     /^Self-test for client build 1\.60\.2\.72000 with bridge 0\.5\.0, 2026-12-08: everything wow-copilot needs is there \(15 checks\)\.$/);
 });

@@ -215,7 +215,7 @@ newer layout is refused rather than guessed at.
 `{ id, ok, optional, detail }`: whether the calls it depends on exist, whether an error in
 code loaded from text names its place, whether the eval guard stops a blocked function whose
 name is put together at run time (tried on two things made for the test), whether saved data
-has come back after a reload, and whether every slot loaded this session ran. It changes
+comes back after a reload, and whether every slot loaded this session ran. It changes
 nothing and shows nothing, and like an inspection it is not run during a fight. The helper
 asks once per client build and bridge version, right after the first tool call that the game
 answered, and keeps the outcome in its settings. A check that failed is made again once in

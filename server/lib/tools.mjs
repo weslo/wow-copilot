@@ -18,7 +18,7 @@ import { gameKey, homeDir, loadConfig, lockHolder, readJson, saveConfig } from '
 import { Link, LinkError } from './link.mjs';
 import { findProgram, git, hasGit } from './programs.mjs';
 import { findSavedVariables, parseSavedVariables, savedVariablesByAccount } from './savedvars.mjs';
-import { buildOf, recordOf, runSelftest, summarize as summarizeSelftest } from './selftest.mjs';
+import { NOT_KNOWN_YET, buildOf, recordOf, runSelftest, summarize as summarizeSelftest } from './selftest.mjs';
 import { NEVER, blockedNames, checkSideEffects } from './sidefx.mjs';
 import { crop, decodeTga, encodePng, frameBox, shrink } from './image.mjs';
 import { checkFolderName, describeAddon, follow, listAddons, readSaved, savedFiles, summarize } from './installed.mjs';
@@ -679,7 +679,8 @@ async function wowDoctor(ctx, args) {
             saveConfig(fresh, ctx.home);
           }
           for (const check of result.checks) {
-            add(check.ok || check.optional, `Self-test, ${check.id}`, `${check.label}: ${check.ok ? 'yes' : check.optional ? 'no, and not needed' : 'NO'}`,
+            const verdict = check.ok ? 'yes' : !check.optional ? 'NO' : NOT_KNOWN_YET.has(check.id) ? 'not known yet; the next reload settles it' : 'no, and not needed';
+            add(check.ok || check.optional, `Self-test, ${check.id}`, `${check.label}: ${verdict}`,
               'A game patch may have changed what addons can do. Tell the player what no longer works; SECURITY.md and docs/CAPABILITIES in the plugin say what each part is for.');
             if (check.detail) details.push(`${check.id}: ${check.detail}`);
           }

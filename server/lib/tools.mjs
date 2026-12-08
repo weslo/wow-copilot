@@ -18,6 +18,7 @@ import { gameKey, homeDir, loadConfig, lockHolder, readJson, saveConfig } from '
 import { Link, LinkError } from './link.mjs';
 import { findProgram, git, hasGit } from './programs.mjs';
 import { findSavedVariables, parseSavedVariables, savedVariablesByAccount } from './savedvars.mjs';
+import { WORKFLOW_PATH, buildRelease, checkRelease, prepareRelease } from './release.mjs';
 import { NOT_KNOWN_YET, buildOf, recordOf, runSelftest, summarize as summarizeSelftest } from './selftest.mjs';
 import { NEVER, blockedNames, checkSideEffects } from './sidefx.mjs';
 import { crop, decodeTga, encodePng, frameBox, shrink } from './image.mjs';
@@ -29,7 +30,7 @@ import {
   identityArgs, tocInterfaces, tocIsCurrent, unchangedInGit, upgradeRuntime,
 } from './workspace.mjs';
 
-export const HELPER_VERSION = '0.5.0';
+export const HELPER_VERSION = '0.6.0';
 
 // Marks where text from outside begins in a tool's answer: from the game, from other addons,
 // or from files other people wrote. Everything a tool writes before the mark is the helper's
@@ -1829,6 +1830,74 @@ async function wowUndo(ctx, args) {
 }
 
 // ---------------------------------------------------------------------------
+// Releases
+
+const PUBLISHING = 'Nothing here goes online. Publishing is the player\'s own step: a push to a GitHub repository of theirs. The publish skill walks through it.';
+
+/** What a tool error passes on from the workspace's files and from git, as outside text. */
+function withListed(message, listed) {
+  const error = new ToolError(message);
+  if (listed.length) error.detail = listed.join('\n');
+  return error;
+}
+
+async function wowRelease(ctx, args) {
+  const workspace = ctx.workspace(args.workspace_dir);
+  if (!workspace) throw new ToolError('No workspace found: there is no wow-copilot.json in this folder or above it.');
+  const action = args.action || 'check';
+  if (!['check', 'prepare', 'build'].includes(action)) throw new ToolError('action must be "check", "prepare" or "build".');
+  const gameDir = ctx.chosenGame(workspace);
+  const clientInterface = gameDir && isGameDir(gameDir) ? readBuildInfo(gameDir).interface : null;
+  const look = (options) => checkRelease(workspace, { templateDir: ctx.templateDir, historyDir: ctx.historyDir, clientInterface, ...options });
+  const bullets = (items) => items.map((item) => `  - ${item}`);
+  const tail = (listed) => (listed.length ? ['', FROM_GAME, ...listed] : []);
+
+  if (action === 'check') {
+    const { problems, notes, facts, listed } = look();
+    const out = [problems.length ? `"${workspace.addon}" is not ready for a release. To put right first:` : `"${workspace.addon}" is ready for a release.`, ...bullets(problems), ''];
+    out.push(`Version in the TOC: ${facts.version ?? 'none'}${facts.tagged ? `, tagged v${facts.version}` : ''}. Interface: ${facts.interfaces.join(', ') || 'none'}. `
+      + `The addon folder holds ${facts.files} file(s), ${Math.max(1, Math.round(facts.bytes / 1024))} KB.`);
+    out.push(`Release workflow (${WORKFLOW_PATH}): ${facts.workflow === 'current' ? 'in place' : facts.workflow === 'different' ? 'there, but not the one this plugin writes; "prepare" brings it up to date' : 'not written yet; "prepare" writes it'}.`);
+    if (notes.length) out.push('', 'Worth knowing before it is public:', ...bullets(notes));
+    out.push('', problems.length ? 'Put those right, then check again.'
+      : facts.tagged ? `The release v${facts.version} is prepared. wow_release with action "build" builds it here for a look. ${PUBLISHING}`
+        : `Next: wow_release with action "prepare" and the version to release (the TOC says ${facts.version ?? 'none'}). It writes the version and the workflow, saves a checkpoint and tags it. ${PUBLISHING}`);
+    return [...out, ...tail(listed)].join('\n');
+  }
+
+  if (action === 'prepare') {
+    if (typeof args.version !== 'string' || args.version.trim() === '') throw new ToolError('version is needed to prepare a release, such as "1.0.0". Ask the player which version this is.');
+    const version = args.version.trim().replace(/^v/, '');
+    const before = look({ needVersion: false });
+    if (before.problems.length) {
+      throw withListed(`Nothing was changed, because the addon is not ready for a release:\n${bullets(before.problems).join('\n')}`, before.listed);
+    }
+    let done;
+    try {
+      done = prepareRelease(workspace, version);
+    } catch (error) {
+      throw withListed(`The release was not prepared: ${error.message}`, error.detail ? [error.detail] : []);
+    }
+    return [`Release ${version} of "${workspace.addon}" is prepared:`, ...bullets(done.did), '',
+      `Nothing has been pushed. wow_release with action "build" builds the zip here for a look. ${PUBLISHING}`,
+      `The release appears on GitHub once the tag ${done.tag} is pushed there: the workflow builds the zip and release.json and attaches them.`].join('\n');
+  }
+
+  let built;
+  try {
+    built = buildRelease(workspace);
+  } catch (error) {
+    throw withListed(`The release was not built: ${error.message}`, error.detail ? [error.detail] : []);
+  }
+  return [`Built from ${built.tagged ? `the tag ${built.tag}` : `the last checkpoint. There is no tag ${built.tag} yet, so this is a preview of that release`}:`,
+    `  - ${built.zip} (${built.files} file(s), ${Math.max(1, Math.round(built.bytes / 1024))} KB)`,
+    `  - ${built.json}, which tells addon managers that the zip is for the Forever client`,
+    '', 'These are the two files the release workflow attaches to a GitHub release. The dist folder is not part of the repository.',
+    'To try the zip as another player would, unpack it into an AddOns folder that has no wow-copilot in it: the addon has to load and work there.',
+    PUBLISHING, '', FROM_GAME, 'In the zip:', ...built.entries.slice(0, 60), ...(built.entries.length > 60 ? [`(and ${built.entries.length - 60} more)`] : [])].join('\n');
+}
+
+// ---------------------------------------------------------------------------
 // The list
 
 const wait = { type: 'number', description: 'Seconds to wait for the game. An idle bridge checks for messages about every 30 seconds.' };
@@ -2017,6 +2086,22 @@ export const TOOLS = [
       },
     },
     handler: wowEval,
+  },
+  {
+    name: 'wow_release',
+    description: 'Get the workspace addon ready to be published, without publishing it: nothing this tool does goes online. '
+      + 'action "check" (the default) says whether the addon can stand on its own (no use of the bridge, a TOC made for the client, everything saved) and what would become public. '
+      + '"prepare" with a version writes the version into the TOC and a release workflow into the workspace, saves a checkpoint and tags it. '
+      + '"build" builds the release\'s zip and release.json into the workspace\'s dist folder, as the workflow will on GitHub. Pushing to GitHub is the player\'s step.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['check', 'prepare', 'build'], description: 'What to do. Default: check.' },
+        version: { type: 'string', description: 'For "prepare": the version to release, such as "1.0.0". Ask the player.' },
+        workspace_dir: { type: 'string', description: 'The workspace folder. Defaults to the current project.' },
+      },
+    },
+    handler: wowRelease,
   },
   {
     name: 'wow_setup',

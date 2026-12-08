@@ -202,6 +202,14 @@ numbers on disk and, if something is out of step after an update or a game patch
 a sentence. It reads the same files as the doctor, runs nothing in the game, and says nothing
 anywhere else.
 
+Publishing your addon is your own step, not the helper's. `wow_release` checks the addon,
+writes a version and a release workflow into your workspace and builds the release's zip on
+your computer; it starts no connection. What goes online is the push to GitHub that you agree
+to, and it carries the whole workspace repository: every file in it, every checkpoint with
+its message, and the name and email address git puts on them. The tool lists those before
+you decide. The workflow it writes runs on GitHub with git and GitHub's own tools, uses no
+action from anyone else, and needs no secret beyond the token every workflow has.
+
 What does leave your computer is what Claude reads: tool answers become part of your Claude
 Code session, the same as any file Claude opens. That includes your character's name, where
 you are, your interface, text from other addons and other players, and anything visible in a

@@ -137,6 +137,26 @@ brings the version numbers up to date, and you reload once. The first contact wi
 build also runs a short self-test of what that build still allows addons to do, and tells you
 if something the tool depends on is gone.
 
+## Publishing your addon
+
+Your addon is an ordinary addon in a git repository of your own, so it can be shared like
+any other. Ask Claude to "publish my addon". It:
+
+1. checks that the addon works without wow-copilot, and tells you what would become public
+   (the whole workspace repository, and the name and email address on its history);
+2. writes the version and a small release workflow into your workspace, and tags it;
+3. builds the release on your computer so you can look at it: a zip with your addon's folder
+   in it, and a `release.json` that tells addon managers it is for the Forever client;
+4. with your yes at each step, creates a repository on GitHub and pushes the tag. GitHub then
+   builds the same two files and attaches them to a release.
+
+After that, other players can install it with an addon manager, for example
+`instawow install github:<you>/<repository>`, or by unpacking the zip into
+`Interface\AddOns`. wow-copilot itself puts nothing online: the push is yours. Your own game
+keeps running the addon from your workspace.
+
+Only GitHub releases are handled. For CurseForge or Wago, upload the zip yourself.
+
 ## Uninstalling
 
 Ask Claude to "uninstall wow-copilot" **before** you remove the plugin. It lists what it would
@@ -209,6 +229,7 @@ Your addon lives in your own repository, not in this one.
 | `wow_setup`, `wow_link` | Install or update the bridge and create a workspace (with `plan: true`, only say what would happen); link a workspace into the game |
 | `wow_doctor` | Check the installation; with `selftest: true`, check what this game build still allows |
 | `wow_uninstall` | Say what an uninstall would remove; with `confirm: true`, remove it |
+| `wow_release` | Check that your addon is ready to publish, prepare a versioned release, and build its zip locally. It never goes online |
 
 The same tools run from a terminal, which is handy when developing wow-copilot itself. Run
 them from a workspace folder:
@@ -231,7 +252,7 @@ claude --plugin-dir /path/to/wow-copilot
 |---|---|
 | `addon/WowCopilot/` | The bridge addon |
 | `server/` | The helper: `mcp.mjs` (MCP server), `cli.mjs`, and `lib/` |
-| `skills/` | What Claude is told: `build`, `knowledge`, `setup`, `update`, `uninstall`, `doctor`, `link` |
+| `skills/` | What Claude is told: `build`, `knowledge`, `setup`, `update`, `publish`, `uninstall`, `doctor`, `link` |
 | `hooks/` | Runs luacheck on a Lua file right after Claude edits it; says at the start of a session what is out of date |
 | `templates/workspace/` | The scaffold for a user's workspace, including the module runtime |
 | `probe/` | The Phase 0 capability probe |
@@ -256,9 +277,10 @@ measured, so a pass means the two halves agree with each other and with those me
 The tests never look for a real game. [CI](.github/workflows/ci.yml) runs all of it on
 Windows and Linux.
 
-A release is a change of the version number, which is the same in
-`.claude-plugin/plugin.json`, `server/lib/tools.mjs` and the bridge. Claude Code offers an
-update only when that number changes. The [plan](FEASIBILITY-AND-BUILDOUT-PLAN.md) has the
+A release is a change of the version number in `.claude-plugin/plugin.json` and
+`server/lib/tools.mjs`, which are the same. Claude Code offers an update only when that
+number changes. The bridge has a number of its own, which changes only when the bridge does,
+so a release that touches the helper alone does not send anyone through setup and a reload. The [plan](FEASIBILITY-AND-BUILDOUT-PLAN.md) has the
 history and what comes next.
 
 ## License

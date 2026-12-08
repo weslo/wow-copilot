@@ -34,9 +34,11 @@ The tool can tell you exactly: `wow_setup` with `plan: true` writes nothing.
    - Nothing else in the game folder is touched, and no existing addon is changed.
 4. **Call `wow_setup` again without `plan`**, with the same arguments.
 5. **Ask the player to type `/reload` in game**, or to log in if the game is not running. The
-   game finds new addon folders at a reload or login; it does not need a restart. If the
-   addons do not show up, the AddOns button on the character list shows whether "wow-copilot"
-   is there and ticked.
+   game finds new addon folders at a reload or login; it does not need a restart. There is no
+   "Reload now" button this first time, because the bridge that shows it is not loaded yet.
+   **Wait until they say they have done it**: a tool that calls a game where nothing is
+   listening waits about 40 seconds before it says so. If the addons do not show up, the
+   AddOns button on the character list shows whether "wow-copilot" is there and ticked.
 6. **Call `wow_status`** to confirm the game answers. The first contact also runs a short
    self-test of what this client build allows; pass on what it says if anything failed.
 7. **Tell them how to carry on**: open Claude Code in the workspace folder and ask for what
@@ -48,7 +50,9 @@ The tool can tell you exactly: `wow_setup` with `plan: true` writes nothing.
   existing workspace it only brings an untouched `Runtime.lua` and the TOC's interface number
   up to date. The `update` skill covers what to do after a plugin update or a game patch.
 - Without git, the workspace is created but is not a repository, so `wow_checkpoint` and
-  `wow_undo` do not work until git is installed. luacheck is optional.
+  `wow_undo` do not work. Once git is installed, the first `wow_checkpoint` or the next
+  `wow_setup` makes it one. If git has no name and email set, the workspace gets a
+  placeholder for its own commits and the tool says so. luacheck is optional.
 - A workspace cloned from somewhere else needs only `wow_setup` with its `workspace_dir`: the
   bridge is installed if it is missing, and the addon is linked.
 - Several accounts on one computer share the game folder, so the bridge loads for all of

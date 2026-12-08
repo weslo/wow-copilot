@@ -26,7 +26,8 @@ After that, and after any game patch:
 2. **Call `wow_setup` with `plan: true`** and the `workspace_dir`. Tell the player in a line or
    two what it would change, and wait for their yes. Nothing a player wrote is overwritten: a
    `Runtime.lua` that was changed by hand is left alone, and the tool says so.
-3. **Call `wow_setup`** without `plan`.
+3. **Call `wow_setup`** without `plan`. What it changes in the workspace is saved as a
+   checkpoint of its own, unless those files held unsaved changes of the player's.
 4. **Call `wow_reload`** and tell the player the "Reload now" button is coming. The game
    loads the new files only at a reload.
    - If the tool says the bridge in the game is another version and cannot confirm the

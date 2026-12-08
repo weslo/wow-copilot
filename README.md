@@ -24,7 +24,7 @@ read it before you use this on an account you care about.
 | **Windows 10 or 11** | The only system it has been tested on. |
 | **[Claude Code](https://claude.com/claude-code)** | Version 2.1 or newer. Tested with 2.1.302. |
 | **[Node.js](https://nodejs.org) 20 or newer** | Claude Code does not bring it. `node --version` in a terminal must print a version. On Windows: `winget install OpenJS.NodeJS.LTS`. |
-| **[git](https://git-scm.com)** (recommended) | Without it there is no undo and no checkpoints. On Windows: `winget install Git.Git`. |
+| **[git](https://git-scm.com)** (recommended) | Without it there is no undo and no checkpoints. On Windows: `winget install Git.Git`. Nothing needs configuring: installed later, it is picked up the next time you save a change. |
 | [luacheck](https://github.com/lunarmodules/luacheck) (optional) | Catches Lua mistakes before the game sees them. |
 
 The plugin itself has no dependencies and nothing to build.
@@ -54,11 +54,13 @@ what setup would write, and waits for your yes:
   heading, and they add about a second to login.
 - Your workspace: a folder with your addon in it, as a git repository.
 - One link, `Interface\AddOns\MyUI`, pointing at the addon in your workspace.
+- A few small settings files in a folder of the helper's own, `%LOCALAPPDATA%\wow-copilot`.
 
 Nothing else in the game folder is touched, and no addon you already have is changed.
 
 **3. Load it in the game.** Type `/reload` in game, or log in if the game was closed. The game
-does not need a restart.
+does not need a restart. Tell Claude when you have: until the bridge is loaded there is
+nobody in the game to answer, and a tool that tries waits about 40 seconds before saying so.
 
 **4. Build something.** Open Claude Code **in your workspace folder** and ask:
 
@@ -164,7 +166,7 @@ with the game closed, or leave it.
 | Setup finds no game | Tell Claude where the game is: the `World of Warcraft` folder, or the `_forever_` folder inside it. |
 | Setup says the folder is Retail or Classic | Only WoW: Forever is supported. |
 | Setup says a folder is not empty, or a name is taken | Pick a new folder for the workspace, or another addon name. Setup never overwrites anything. |
-| "The game did not answer" | Is the game running, and is "wow-copilot" ticked in the AddOns list on the character screen? Type `/wcp` in game. If you typed `/wcp off` earlier, type `/wcp on`. |
+| "The game did not answer" | Right after installing: type `/reload` in game once, or log in. The bridge exists only after that. Otherwise: is the game running, and is "wow-copilot" ticked in the AddOns list on the character screen? Type `/wcp` in game. If you typed `/wcp off` earlier, type `/wcp on`. |
 | The AddOns list shows wow-copilot as "out of date" | The game was patched. See [Updating](#updating). |
 | "Every slot of this interface session is used" | Reload the interface. A session has 1,000 slots, and a reload gives them all back. |
 | "Another wow-copilot helper is already driving the game" | Another Claude Code session is using the game. Close it, or wait for it to finish. |

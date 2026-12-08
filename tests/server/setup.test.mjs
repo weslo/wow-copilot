@@ -35,8 +35,25 @@ async function lookingIn(bases, fn) {
   }
 }
 
-function context(home, projectDir) {
-  return new Context({ home, pluginRoot: ROOT, projectDir: projectDir || home });
+function context(home, projectDir, scale) {
+  return new Context({ home, pluginRoot: ROOT, projectDir: projectDir || home, scale });
+}
+
+const hasGit = spawnSync('git', ['--version']).status === 0;
+const gitIn = (root, ...args) => spawnSync('git', args, { cwd: root, encoding: 'utf8' }).stdout.trim();
+
+/** Runs `fn` with some environment variables set, and puts the old values back. */
+async function withEnv(values, fn) {
+  const before = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, values);
+  try {
+    return await fn();
+  } finally {
+    for (const [key, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 }
 
 test('a game installed somewhere unusual is found through the launcher\'s own list', { skip: process.platform !== 'win32' }, () => {
@@ -120,6 +137,8 @@ test('setup says what it would do, and a setup that cannot finish does not start
   assert.match(plan.text, /Bridge addon: version \d+\.\d+\.\d+ would be installed: AddOns\\WowCopilot and 50 small folders named WowCopilot_Slot_0001 to _0050\./);
   assert.match(plan.text, /Workspace: would be created at .*my-ui, with the addon "MyUI"/);
   assert.match(plan.text, /Link: AddOns\\MyUI would point to .*my-ui.MyUI\./);
+  assert.match(plan.text, /Settings: the helper keeps a few small files of its own in .*wcp-home-/);
+  assert.match(plan.text, /On this computer: Node\.js [\d.]+; git is (not )?installed/);
   assert.match(plan.text, /Nothing stands in the way\./);
   assert.deepEqual(fs.readdirSync(addonsDir(forever)), [], 'a plan writes nothing into the game folder');
   assert.ok(!fs.existsSync(root), 'nor a workspace');
@@ -132,7 +151,9 @@ test('setup says what it would do, and a setup that cannot finish does not start
   fs.writeFileSync(path.join(addonsDir(forever), 'MyUI', 'MyUI.toc'), '## Interface: 16001\n');
   const args = { game_dir: forever, workspace_dir: root, addon_name: 'MyUI', ring_size: 7 };
   const blocked = await callTool(ctx, 'wow_setup', { ...args, plan: true });
-  assert.match(blocked.text, /In the way:/);
+  assert.match(blocked.text, /^Setup cannot run as asked\. Nothing has been written\. In the way:\n {2}- /, 'what is in the way comes first');
+  assert.match(blocked.text, /Workspace: would, once that is sorted out, be created at /);
+  assert.ok(!blocked.text.includes('Nothing stands in the way'));
   assert.match(blocked.text, /ring_size must be a whole number from 50 to 5000\./);
   assert.match(blocked.text, /my-ui is not empty\. Choose a new or empty folder/);
   assert.match(blocked.text, /AddOns\\MyUI already exists and is not a link to this workspace\. Choose another addon name/);
@@ -155,7 +176,11 @@ test('setup says what it would do, and a setup that cannot finish does not start
   assert.match(done.text, /Bridge addon: installed as AddOns\\WowCopilot/);
   const again = await callTool(ctx, 'wow_setup', { plan: true, workspace_dir: good });
   assert.match(again.text, /Game folder: .*, set up before\./);
-  assert.match(again.text, /Bridge addon: version \S+ is installed already; its files and the 50 slots would be checked and repaired\./);
+  assert.match(again.text, /Bridge addon: version \S+ is installed already and nothing in it needs changing; its files and the 50 slots would be checked and repaired\./);
+  assert.match(again.text, /exists, with the addon "GoodUI"\. Nothing in it needs changing\./);
+  // A first install cannot show a button, so the reload is typed; an update can.
+  assert.match(done.text, /Next: .*The bridge is not loaded yet, so it cannot show a button: if the game is running, ask the player to type \/reload once/);
+  assert.match((await callTool(ctx, 'wow_setup', { workspace_dir: good })).text, /Next: the game reads the new files at its next reload\. Call wow_reload: the player gets a "Reload now" button\./);
   assert.match(again.text, /Link: AddOns\\GoodUI already points to /);
 
   // Settings that were lost: the bridge that is installed keeps its ring size and its id.
@@ -253,6 +278,7 @@ test('after a game patch the interface numbers are brought up to date, and a new
   const ctx = context(home, root);
   assert.equal((await callTool(ctx, 'wow_setup', { game_dir: forever, workspace_dir: root, addon_name: 'MyUI', ring_size: 50 })).isError, false);
   const ws = workspace.findWorkspace(root);
+  const toc = (name) => fs.readFileSync(path.join(addonsDir(forever), name, `${name}.toc`), 'utf8');
   const hook = (cwd, homeDir = home) => spawnSync(process.execPath, [path.join(ROOT, 'hooks', 'notice.mjs')], {
     input: JSON.stringify({ hook_event_name: 'SessionStart', cwd }), encoding: 'utf8', env: { ...process.env, WOW_COPILOT_HOME: homeDir, CLAUDE_PLUGIN_ROOT: ROOT },
   });
@@ -271,11 +297,20 @@ test('after a game patch the interface numbers are brought up to date, and a new
   assert.match(before.text, /FAIL {2}Interface number: bridge says 16001, the client is 16002/);
   assert.match(before.text, /FAIL {2}Addon interface number: MyUI\.toc says 16001, the client is 16002/);
 
+  // The plan says what would change, in numbers, so the player can be told before it does.
   const plan = await callTool(ctx, 'wow_setup', { plan: true, workspace_dir: root });
-  assert.match(plan.text, /Two things in it would be brought up to date and nothing else touched/);
+  assert.match(plan.text, /The game was patched to 1\.60\.2\.72000: the bridge and its slots would be marked for interface 16002 instead of 16001/);
+  assert.match(plan.text, /In it: MyUI\.toc would be marked for interface 16002 instead of 16001\. Nothing else in it is touched\./);
+  assert.match(toc('MyUI'), /^## Interface: 16001$/m, 'and the plan changed nothing');
   const done = await callTool(ctx, 'wow_setup', { workspace_dir: root });
+  assert.match(done.text, /They are now marked for interface 16002 \(they said 16001\)/);
   assert.match(done.text, /MyUI\.toc: now made for interface 16002 \(it said 16001\), so the game does not list the addon as out of date\./);
-  const toc = (name) => fs.readFileSync(path.join(addonsDir(forever), name, `${name}.toc`), 'utf8');
+  if (hasGit) {
+    // What setup changed in the workspace is a checkpoint of its own: nothing is left lying about.
+    assert.match(done.text, /Saved as checkpoint [0-9a-f]{7,}, so the next checkpoint and undo start from there\./);
+    assert.equal(gitIn(root, 'status', '--porcelain'), '');
+    assert.match(gitIn(root, 'log', '-1', '--format=%s'), /^Update for wow-copilot \d+\.\d+\.\d+: interface 16002$/);
+  }
   for (const name of ['WowCopilot', 'WowCopilot_Slot_0001', 'WowCopilot_Slot_0050', 'MyUI']) assert.match(toc(name), /^## Interface: 16002$/m, name);
   assert.deepEqual(notices(ctx, ws), []);
   assert.match((await callTool(ctx, 'wow_doctor', {})).text, /Everything checks out\./);
@@ -373,6 +408,92 @@ test('an uninstall says what it will remove, removes only that, and leaves the p
   assert.deepEqual(fs.readdirSync(home).sort(), ['my-notes.txt', 'sources'], 'only the helper\'s own files left its folder');
   assert.deepEqual(fs.readdirSync(path.join(home, 'sources')), ['my-own-project'], 'a folder the helper did not fetch is not its to delete');
   assert.equal(fs.readFileSync(path.join(home, 'sources', 'my-own-project', 'main.c'), 'utf8'), 'int main;');
+});
+
+test('undo works for someone who has only just installed git, and for a workspace made before git was there', { skip: !hasGit }, async () => {
+  const forever = fakeGame();
+  const home = temp('wcp-home-');
+  const ctx = context(home);
+  const hint = /git has no name and email set on this computer, so the workspace uses a placeholder for its own commits\./;
+
+  // git straight from its installer: no name, no email. A commit would be refused.
+  const empty = path.join(temp('wcp-git-'), 'gitconfig');
+  fs.writeFileSync(empty, '');
+  await withEnv({ GIT_CONFIG_GLOBAL: empty, GIT_CONFIG_NOSYSTEM: '1' }, async () => {
+    const root = path.join(temp('wcp-ws-'), 'fresh');
+    const made = await callTool(ctx, 'wow_setup', { game_dir: forever, workspace_dir: root, addon_name: 'FreshUI', ring_size: 50 });
+    assert.match(made.text, /Workspace: created at .* \(repository created with a first commit\)\./);
+    assert.match(made.text, hint);
+    assert.equal(gitIn(root, 'log', '-1', '--format=%an <%ae>'), 'FreshUI <player@wow-copilot.invalid>');
+    assert.equal(gitIn(root, 'config', '--local', 'user.name'), 'FreshUI', 'the placeholder is the workspace\'s own setting');
+    fs.writeFileSync(path.join(root, 'FreshUI', 'modules', 'Clock.lua'), '-- a clock\n');
+    const saved = await callTool(context(home, root), 'wow_checkpoint', { message: 'Add a clock' });
+    assert.match(saved.text, /^Saved checkpoint [0-9a-f]{7,}: Add a clock$/);
+    assert.match((await callTool(context(home, root), 'wow_doctor', {})).text, /ok {4}Checkpoints: 2 saved in the workspace's git repository/);
+
+    // A repository that never got its first commit, as an earlier version left it.
+    const bare = path.join(temp('wcp-ws-'), 'bare');
+    workspace.scaffold(path.join(ROOT, 'templates', 'workspace'), bare, { addon: 'BareUI', interfaceVersion: 16001 });
+    spawnSync('git', ['init', '-q'], { cwd: bare });
+    assert.match((await callTool(context(home, bare), 'wow_doctor', {})).text, /FAIL {2}Checkpoints: the workspace is a git repository without a first commit/);
+    assert.match((await callTool(context(home, bare), 'wow_undo', {})).text, /^Nothing to undo: no checkpoint has been saved in this workspace yet\./);
+    const first = await callTool(context(home, bare), 'wow_checkpoint', { message: 'Start' });
+    assert.match(first.text, /^Saved checkpoint [0-9a-f]{7,}: Start\nIt is the first one: the workspace is a git repository from here on\.\n/);
+    assert.match(first.text, hint);
+  });
+
+  // No git at all: the workspace is made, and everyone is told what that costs.
+  const root = path.join(temp('wcp-ws-'), 'later');
+  await withEnv({ PATH: path.dirname(process.execPath), Path: path.dirname(process.execPath) }, async () => {
+    const plan = await callTool(ctx, 'wow_setup', { plan: true, game_dir: forever, workspace_dir: root, addon_name: 'LaterUI', ring_size: 50 });
+    assert.match(plan.text, /git is not installed, so it would not be a repository, and wow_checkpoint and wow_undo would not work until it is\./);
+    assert.match(plan.text, /On this computer: .*git is not installed \(recommended: without it there are no checkpoints and no undo\)/);
+    const made = await callTool(ctx, 'wow_setup', { game_dir: forever, workspace_dir: root, addon_name: 'LaterUI', ring_size: 50 });
+    assert.match(made.text, /\(git is not installed, so the workspace is not a repository and there is no undo yet\)/);
+    assert.ok(!fs.existsSync(path.join(root, '.git')));
+    for (const tool of ['wow_checkpoint', 'wow_undo']) {
+      const refused = await callTool(context(home, root), tool, { message: 'x' });
+      assert.match(refused.text, /^git is not installed, so there are no checkpoints and no undo\./, tool);
+    }
+    assert.match((await callTool(context(home, root), 'wow_doctor', {})).text, /ok {4}Checkpoints: git is not installed, so wow_checkpoint and wow_undo do not work/);
+  });
+  // git arrives later. The doctor says what is missing, and setup or the first checkpoint puts it right.
+  assert.match((await callTool(context(home, root), 'wow_doctor', {})).text, /FAIL {2}Checkpoints: the workspace is not a git repository, so there is no undo\n {6}Fix: Run wow_setup with this workspace_dir, or save a first wow_checkpoint/);
+  const plan = await callTool(ctx, 'wow_setup', { plan: true, workspace_dir: root });
+  assert.match(plan.text, /In it: the folder would become a git repository with a first commit, so that checkpoints and undo work\./);
+  const again = await callTool(ctx, 'wow_setup', { workspace_dir: root });
+  assert.match(again.text, /Checkpoints: repository created with a first commit\./);
+  assert.equal(gitIn(root, 'rev-list', '--count', 'HEAD'), '1');
+  assert.equal(gitIn(root, 'status', '--porcelain'), '');
+
+  // Setup does not sweep a change of the player's into a commit they did not ask for.
+  const info = path.join(path.dirname(forever), '.build.info');
+  fs.writeFileSync(info, fs.readFileSync(info, 'utf8').replace('1.60.1.71309', '1.60.2.72000'));
+  const tocFile = path.join(root, 'LaterUI', 'LaterUI.toc');
+  fs.writeFileSync(tocFile, fs.readFileSync(tocFile, 'utf8').replace('## Title:', '## Notes: mine\n## Title:'));
+  const mixed = await callTool(ctx, 'wow_setup', { workspace_dir: root });
+  assert.match(mixed.text, /These files held changes that were not saved yet, so the update is not a checkpoint of its own/);
+  assert.equal(gitIn(root, 'rev-list', '--count', 'HEAD'), '1');
+  assert.match(fs.readFileSync(tocFile, 'utf8'), /## Interface: 16002\n[\s\S]*## Notes: mine/);
+});
+
+test('a bridge that has never been loaded gets a first-time hint, not advice that cannot work yet', async () => {
+  const forever = fakeGame();
+  const home = temp('wcp-home-');
+  const fast = () => context(home, home, 200); // waiting for the game goes two hundred times faster
+  assert.equal((await callTool(fast(), 'wow_setup', { game_dir: forever, ring_size: 50 })).isError, false);
+  const hint = /The bridge has not been through a reload or logout in this game yet, so it may never have been loaded: \/wcp only exists once it is\. If the game is running, type \/reload once/;
+  const doctor = await callTool(fast(), 'wow_doctor', { ping: true });
+  assert.match(doctor.text, /FAIL {2}Game answers: The game did not answer\./);
+  assert.match(doctor.text, new RegExp(`Fix: ${hint.source}`));
+  assert.match((await callTool(fast(), 'wow_status', {})).text, hint);
+  // Once the bridge has left a saved file, it has run, and the usual advice applies.
+  fs.writeFileSync(path.join(forever, 'WTF', 'Account', 'TEST', 'SavedVariables', 'WowCopilot.lua'), 'WowCopilotDB = {}\n');
+  const later = await callTool(fast(), 'wow_doctor', { ping: true });
+  assert.match(later.text, /Fix: Start the game with the bridge enabled, or type \/wcp in game\./);
+  assert.ok(!hint.test((await callTool(fast(), 'wow_status', {})).text));
+  // Nothing set up and nothing kept: an uninstall has nothing to offer.
+  assert.match((await callTool(context(path.join(temp('wcp-home-'), 'gone')), 'wow_uninstall', {})).text, /^Nothing of wow-copilot is left in a game folder or in the helper's own folder\./);
 });
 
 test('with several accounts the newest saved file counts, and the doctor says how many there are', async () => {

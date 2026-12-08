@@ -89,15 +89,65 @@ export function scaffold(templateDir, root, { addon, title, interfaceVersion, sl
   return { root, addon, addonDir: path.join(root, addon), files: written };
 }
 
-/** Starts a git repository in the workspace and makes the first commit, when git is there. */
-export function gitInit(root) {
-  const git = (...args) => spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
-  if (fs.existsSync(path.join(root, '.git'))) return { git: 'already a repository' };
-  const init = git('init', '-q');
-  if (init.error || init.status !== 0) return { git: 'git is not available; the workspace is not a repository' };
-  git('add', '-A');
-  const commit = git('commit', '-q', '-m', 'Create the workspace with wow-copilot');
-  return { git: commit.status === 0 ? 'repository created with a first commit' : 'repository created; the first commit is left to you' };
+const runGit = (root, ...args) => spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 60000 });
+
+/** Where the workspace stands with git: { git (installed), repo, commits }. */
+export function repoState(root) {
+  const version = runGit(root, '--version');
+  if (version.error || version.status !== 0) return { git: false, repo: false, commits: 0 };
+  if (!fs.existsSync(path.join(root, '.git'))) return { git: true, repo: false, commits: 0 };
+  const count = runGit(root, 'rev-list', '--count', 'HEAD');
+  return { git: true, repo: true, commits: count.status === 0 ? Number(count.stdout.trim()) || 0 : 0 };
+}
+
+/**
+ * git refuses to commit until it knows a name and an email address. Someone who installed
+ * git only because this tool recommends it has set neither, and would be left without undo.
+ * So when the computer has none, the workspace gets a placeholder of its own, in its own
+ * git settings and nowhere else. Returns true when it wrote one.
+ */
+export function ensureIdentity(root, name) {
+  const has = (key) => {
+    const found = runGit(root, 'config', key);
+    return found.status === 0 && found.stdout.trim() !== '';
+  };
+  const lacks = { name: !has('user.name'), email: !has('user.email') };
+  if (lacks.name) runGit(root, 'config', 'user.name', name);
+  if (lacks.email) runGit(root, 'config', 'user.email', 'player@wow-copilot.invalid');
+  return lacks.name || lacks.email;
+}
+
+/**
+ * Makes the workspace a git repository with a first commit, when git is there. Also finishes
+ * the job for a workspace that was created before git was installed, or whose first commit
+ * failed. Returns { ok, git (what happened, for a sentence), placeholder (an identity was set) }.
+ */
+export function gitInit(root, { name = 'wow-copilot', message = 'Create the workspace with wow-copilot' } = {}) {
+  const state = repoState(root);
+  if (!state.git) return { ok: false, git: 'git is not installed, so the workspace is not a repository and there is no undo yet' };
+  if (state.repo && state.commits > 0) return { ok: true, git: 'already a repository' };
+  if (!state.repo && runGit(root, 'init', '-q').status !== 0) return { ok: false, git: 'git could not create a repository there' };
+  const placeholder = ensureIdentity(root, name);
+  runGit(root, 'add', '-A');
+  const commit = runGit(root, 'commit', '-q', '-m', message);
+  if (commit.status !== 0) return { ok: false, placeholder, git: 'a repository was created, but git refused the first commit; wow_checkpoint says why' };
+  return { ok: true, placeholder, git: state.repo ? 'its first commit was made' : 'repository created with a first commit' };
+}
+
+/** Are these files of the workspace as git last saved them? False when there is no repository. */
+export function unchangedInGit(root, files) {
+  const state = repoState(root);
+  if (!state.repo || state.commits === 0) return false;
+  const status = runGit(root, 'status', '--porcelain', '--', ...files);
+  return status.status === 0 && status.stdout.trim() === '';
+}
+
+/** Commits these files and nothing else. Returns the short id of the commit, or null. */
+export function commitFiles(root, files, message, name) {
+  ensureIdentity(root, name);
+  runGit(root, 'add', '--', ...files);
+  if (runGit(root, 'commit', '-q', '-m', message, '--', ...files).status !== 0) return null;
+  return runGit(root, 'log', '-1', '--format=%h').stdout.trim() || null;
 }
 
 /** Finds the workspace that contains `start` (a folder with wow-copilot.json), or null. */
@@ -198,7 +248,7 @@ export function tocInterfaces(text) {
  * lists an addon with the old number as out of date and, unless the player has ticked "Load
  * out of date AddOns", does not load it. A TOC that names several clients keeps the others.
  */
-export function syncInterface(workspace, interfaceVersion) {
+export function syncInterface(workspace, interfaceVersion, { dryRun = false } = {}) {
   let original;
   try {
     original = fs.readFileSync(workspace.toc, 'utf8');
@@ -212,7 +262,7 @@ export function syncInterface(workspace, interfaceVersion) {
   const text = /^## Interface:.*$/m.test(original)
     ? original.replace(/^## Interface:.*$/m, `## Interface: ${numbers}`)
     : `## Interface: ${numbers}${newline}${original}`;
-  fs.writeFileSync(workspace.toc, text);
+  if (!dryRun) fs.writeFileSync(workspace.toc, text);
   return { changed: true, before, now: tocInterfaces(text) };
 }
 
@@ -230,7 +280,7 @@ export function tocCore(text) {
  * file is still exactly what an earlier version wrote. A runtime the user has changed is
  * theirs and is left alone.
  */
-export function upgradeRuntime(templateDir, historyDir, workspace, interfaceVersion) {
+export function upgradeRuntime(templateDir, historyDir, workspace, interfaceVersion, { dryRun = false } = {}) {
   const file = path.join(workspace.addonDir, 'Runtime.lua');
   let current;
   try {
@@ -252,6 +302,7 @@ export function upgradeRuntime(templateDir, historyDir, workspace, interfaceVers
     }
   }
   if (!pristine) return { status: 'modified', version: version(current), latest: version(latest) };
+  if (dryRun) return { status: 'updated', from: version(current), version: version(latest) };
   fs.writeFileSync(file, latest);
   const config = { ...workspace.config, title: values.TITLE, slash: values.SLASH, runtime: { sha256: sha256(latest) } };
   fs.writeFileSync(workspace.configFile, JSON.stringify(config, null, 2) + '\n');

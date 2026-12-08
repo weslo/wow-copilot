@@ -10,7 +10,8 @@
   skills turned down what the engine forbids. Phase 4 is done as well, the same day: every
   item of the security list in section 4 has tests, an independent review found thirteen
   problems that are now fixed, and [SECURITY.md](SECURITY.md) is the threat model. Its new
-  bridge still has to be seen running in the real game. Next is Phase 5.
+  bridge was seen running in the real game the same day, with one check there still open
+  (see Phase 4). Next is Phase 5.
 
 Names: the repo and Claude Code plugin are `wow-copilot`; the in-game bridge addon is
 `WowCopilot`, with helper slots `WowCopilot_Slot_NNNN`.
@@ -550,10 +551,26 @@ the clamps on ring, position and timing, the path and link checks, the lint hook
 line, `_G[...]` and `rawget`, closures run later by a timer, and stale, replayed, expired and
 wrong-session slots.
 
-**Still open:** the new bridge and runtime were installed on 2026-12-07 but not yet seen
-running in the real game: the character was logged out when the work finished. To check at
-the next login: the bridge reports in, modules are matched to their files (the client's own
-`debugstack` decides that), and the guard blocks a name put together at run time.
+**In the real game, 2026-12-07:** after a login with the new bridge and runtime installed:
+
+- The bridge answered the helper's first call. The session had no Lua errors, no refused
+  registrations and no stray calls.
+- The workspace addon registered itself and both of its modules were matched to their files.
+  The client writes a stack line as `[Interface/AddOns/<addon>/<file>]:<line>: in function ...`,
+  which is the form the simulation imitates.
+- Inside eval, `getmetatable(_G)` gives `false`: the way round the guard that the independent
+  review found is closed in the real client too.
+- The helper refused a blocked name written out, and the same name as a quoted string, before
+  anything reached the game.
+
+**Still open:**
+
+- The game-side guard refusing a name put together at run time is checked in the simulation
+  only. In the real game that check needs code written to get past the helper's own text
+  check, and the permission system of the session that did this work would not let the agent
+  run it. It is the owner's to run or to allow.
+- The kill switch typed by the player (`/wcp off`, `/wcp on`). Eval no longer runs slash
+  commands, so the helper cannot try it.
 
 ### Phase 5: ready for other people (3 to 4 sessions)
 

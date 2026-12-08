@@ -169,7 +169,12 @@ These are known and accepted. They are listed so nobody has to find them out.
   for transport, not encrypted. Any program on your computer that can read your game folder
   can read it.
 - **The plugin folder and your workspace are trusted.** The helper runs code from the first
-  and hands code from the second to the game. Protect them like any code you run.
+  and hands code from the second to the game. Protect them like any code you run. A
+  workspace you cloned from someone else is their code: read it before you apply it.
+  The helper itself starts three other programs and no more: git, luacheck if it is
+  installed, and Windows' `reg` to find the game. None is started by bare name from the
+  folder you have open, where Windows would look first: git starts from Node's own folder,
+  the other two by their full path.
 - **Blizzard can change the client.** A patch may close a channel this tool uses. Then that
   part stops working; nothing unsafe takes its place without a new decision.
 

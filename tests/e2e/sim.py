@@ -222,6 +222,12 @@ class Session:
             variable = self.game.meta(name, "SavedVariables")
             if not variable or not self.mock.loaded[name]:
                 continue
+            if name == "WowCopilot" and self.game.lose_saved:
+                # A client that does not keep the bridge's saved data across this reload.
+                saved = os.path.join(self.game.saved_dir, name + ".lua")
+                if os.path.exists(saved):
+                    os.remove(saved)
+                continue
             text = self.mock.serialize(variable)
             if text is not None:
                 with open(os.path.join(self.game.saved_dir, name + ".lua"), "wb") as handle:
@@ -316,6 +322,7 @@ def main():
     expect("doctor", out, "Everything checks out", "ok    Workspace link")
 
     game = Game(game_dir)
+    game.lose_saved = False
     game.launch()
     runner = Runner(game)
     runner.thread.start()
@@ -547,6 +554,7 @@ def main():
         expect("no questions during a fight", tool("inspect", what="frame", name="Minimap", timeout_seconds=2), "The player is in combat")
         shots_before = sorted(os.listdir(game.shots))
         expect("no screenshots during a fight", tool("screenshot", timeout_seconds=2), "takes no screenshots during a fight")
+        expect("no self-test during a fight either", tool("doctor", selftest=True), "ok    Game answers", "FAIL  Self-test: The player is in combat")
         write_module("Clock.lua", CLOCK.replace("ClockVersion = 1", "ClockVersion = 5"))
         expect("a change waits for the fight to end", tool("apply", timeout_seconds=2), "The player is in combat, so the change waits")
         check("nothing changed during the fight", runner.in_game(lambda session: session.lua.globals().TestUI_ClockVersion) == 2)
@@ -675,6 +683,26 @@ def main():
         runner.auto_reload = False
         expect("reload", out, "The interface reloaded", "Clock enabled")
         check("the game went through another reload", runner.sessions == 4)
+
+        # Saved data that does not survive a reload: noticed at the one moment it can be told
+        # for certain, a reload the helper asked for, and kept in view until a reload keeps it.
+        game.lose_saved = True
+        runner.auto_reload = True
+        out = tool("reload", reason="Checking that saved data comes back.")
+        runner.auto_reload = False
+        game.lose_saved = False
+        expect("lost saved data is noticed", out, "The interface reloaded", "Saved data did not come back after this reload")
+        check("in the helper's own words", out.index("Saved data did not come back") < out.index("<game-data"))
+        out = tool("status")
+        expect("and it stays in view", out, "FAILED: Saved data has come back after a reload")
+        out = tool("status")
+        expect("also after the bridge has looked again in this session", out, "FAILED: Saved data has come back after a reload")
+        runner.auto_reload = True
+        out = tool("reload", reason="And once more, with saved data kept.")
+        runner.auto_reload = False
+        expect("the next reload", out, "The interface reloaded")
+        check("which keeps its data, says nothing of the kind", "Saved data did not come back" not in out)
+        check("and clears the finding", "FAILED" not in tool("status"))
 
         out = tool("status")
         expect("status at the end", out, "Game: connected", "Clock enabled", "Lua errors this session: 1")

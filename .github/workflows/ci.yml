@@ -35,8 +35,10 @@ jobs:
           git config --global user.name "wow-copilot tests"
           git config --global user.email "tests@example.invalid"
           git config --global init.defaultBranch main
+      # The shell expands the patterns: node --test does that itself only from version 21.
       - name: Unit tests
-        run: node --test "tests/server/*.test.mjs" "tests/probe/*.test.mjs"
+        shell: bash
+        run: node --test tests/server/*.test.mjs tests/probe/*.test.mjs
 
   lua:
     name: Lua lint
@@ -52,7 +54,7 @@ jobs:
         with:
           node-version: 24
       - name: The lint hook
-        run: node --test --test-name-pattern "lint hook" "tests/server/helper.test.mjs"
+        run: node --test --test-name-pattern "lint hook" tests/server/helper.test.mjs
 
   end-to-end:
     name: Helper against the bridge in a mock client (${{ matrix.os }})

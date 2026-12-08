@@ -246,6 +246,9 @@ luacheck addon probe/addon
 claude plugin validate . --strict
 ```
 
+(On Node 20, leave the quotes off the first line and let the shell expand the patterns; newer
+versions expand them themselves.)
+
 The end-to-end test runs the real helper against the real bridge and a workspace addon in Lua
 5.1 (through [lupa](https://github.com/scoder/lupa); set it up once with `python -m venv .venv`
 and `.venv/Scripts/python.exe -m pip install lupa`). The mock client follows what Phase 0

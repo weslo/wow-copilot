@@ -10,7 +10,7 @@
 --   reload   show the player a button that reloads the interface
 --   selftest check what this client still allows (Selftest.lua); only looks
 --
--- During combat eval, load, inspect and screenshot wait until combat ends: the bridge
+-- During combat eval, load, inspect, screenshot and selftest wait until combat ends: the bridge
 -- carries nothing about a fight out of the game while the fight is on, and does not change
 -- the interface under the player's hands. Errors and acknowledgements still go out.
 
@@ -25,7 +25,7 @@ B.commands = C
 -- when the fight ends. Questions and screenshots are dropped: the helper asks again later,
 -- and a picture nobody is waiting for should not appear in the player's Screenshots folder.
 local WAITS_FOR_COMBAT = { eval = true, load = true }
-local NOT_IN_COMBAT = { inspect = true, screenshot = true }
+local NOT_IN_COMBAT = { inspect = true, screenshot = true, selftest = true }
 local MAX_WAITING = 20
 
 ---------------------------------------------------------------------------

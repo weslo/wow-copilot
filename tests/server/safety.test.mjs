@@ -512,7 +512,10 @@ test('5. a bridge that speaks another protocol version is named, not guessed at'
     const known = await link.connect({ timeoutMs: 200 });
     assert.deepEqual([known.session, known.protocol, known.bridge, known.cursor], ['aaaa1111', 2, '0.9.0', 3]);
     // Nothing is sent to it, and nothing else it says is read: not even an answer that fits.
-    fs.appendFileSync(t.log, frame('aaaa1111', 2, { v: 2, t: 'reply', c: 3, a: 1, d: { id: 1, ok: true, pong: true } }));
+    // (Were it read, its cursor of 40 would move the helper on to slot 41, and its answer would be kept.)
+    fs.appendFileSync(t.log, frame('aaaa1111', 2, { v: 2, t: 'reply', c: 40, a: 1, d: { id: 1, ok: true, pong: true } }));
+    link.catchUp();
+    assert.deepEqual([link.known.cursor, link.replies.size, link.notes.size], [3, 0, 0]);
     await assert.rejects(link.request({ kind: 'ping' }, { timeoutMs: 300 }),
       (error) => codeOf('protocol')(error) && error.running === '0.9.0' && /version 0\.9\.0, which speaks version 2 of the protocol, and this helper speaks version 1/.test(error.message));
     assert.equal(slot(4), addons.emptySlotLua(4), 'no command was written for a bridge that would not understand it');

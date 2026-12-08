@@ -215,9 +215,17 @@ newer layout is refused rather than guessed at.
 `{ id, ok, optional, detail }`: whether the calls it depends on exist, whether an error in
 code loaded from text names its place, whether the eval guard stops a blocked function whose
 name is put together at run time (tried on two things made for the test), whether saved data
-has come back after a reload, and whether slot loads have broken off. It changes nothing and
-shows nothing. The helper asks once per client build and bridge version, right after the
-first tool call that reaches the game, and keeps the outcome in its settings. What each check
+has come back after a reload, and whether every slot loaded this session ran. It changes
+nothing and shows nothing, and like an inspection it is not run during a fight. The helper
+asks once per client build and bridge version, right after the first tool call that the game
+answered, and keeps the outcome in its settings. A check that failed is made again once in
+each new session.
+
+Whether saved data survives a reload cannot be settled inside one session: a bridge that
+finds no saved data cannot tell a first login from a loss. It is settled after a reload the
+helper asked for. The boot report carries `previous`, the id the session before wrote into
+the saved data as it ended, and the helper knows which session it asked to reload. If the
+two differ, the data did not come back, and the helper says so and records it. What each check
 is called is decided by the helper; from the game come only the ids, the outcomes, and a line
 of detail that is passed on as outside text.
 

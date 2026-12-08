@@ -20,7 +20,7 @@ export const CHECKS = {
   'api.reload': 'The reload behind the "Reload now" button is there',
   'errors.where': 'An error in code loaded from text names its place',
   guard: 'The eval guard stops a blocked function however its name is put together',
-  slots: 'Slot loads have not broken off',
+  slots: 'Every slot loaded this session ran',
   saved: 'Saved data has come back after a reload',
   'api.locals': 'Variables of a failing function can be read',
   'api.secret': 'Secret values can be recognised',

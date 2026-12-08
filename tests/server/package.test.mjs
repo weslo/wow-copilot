@@ -97,9 +97,14 @@ test('the plugin needs nothing installed: no package file, no dependency', () =>
   const imports = new Set();
   for (const dir of ['server', path.join('server', 'lib'), 'hooks']) {
     for (const file of fs.readdirSync(path.join(ROOT, dir)).filter((name) => name.endsWith('.mjs'))) {
-      for (const [, from] of read(dir, file).matchAll(/^import .* from '([^']+)';$/gm)) imports.add(from);
-      for (const [, from] of read(dir, file).matchAll(/import\('([^']+)'\)/g)) imports.add(from);
+      // Every form an import takes: on one line or several, a bare one, and one made at run time.
+      const text = read(dir, file);
+      for (const [, from] of text.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)) imports.add(from);
+      for (const [, from] of text.matchAll(/\bimport\s+['"]([^'"]+)['"]/g)) imports.add(from);
+      for (const [, from] of text.matchAll(/\bimport\(\s*['"]([^'"]+)['"]\s*\)/g)) imports.add(from);
+      assert.ok(!/\brequire\s*\(/.test(text), `${dir}/${file} uses require`);
     }
   }
+  assert.ok(imports.size > 10);
   assert.deepEqual([...imports].filter((from) => !from.startsWith('node:') && !from.startsWith('.')), [], 'only Node\'s own modules and this plugin\'s files');
 });

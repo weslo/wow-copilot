@@ -107,13 +107,24 @@ function T.run()
     add("guard", ok and a, ok and b or a)
 
     -- Saved data survives a reload: the count below can only pass one if a session's data was
-    -- written when it ended and read when the next began.
+    -- written when it ended and read when the next began. A count of one proves nothing either
+    -- way: it is the first session, or the data was lost. That question is settled where it
+    -- can be, by the helper, after a reload it asked for (the boot report names the session
+    -- before, and the helper knows which one that was).
     local sessions = B.db and tonumber(B.db.sessions) or 0
     local readBack = sessions > 1
     add("saved", B.db ~= nil and readBack, readBack and (sessions .. " sessions counted") or "nothing has been read back yet", not readBack)
 
+    -- Every slot loaded this session ran what was in it. One that did not is how a patch that
+    -- stops slots from loading, in a fight for instance, would show.
     local stats = B.db and B.db.stats or {}
-    add("slots", L.state ~= "broken", string.format("%d of %d slot loads ran; in combat %d of %d",
-        tonumber(stats.pollsRan) or 0, tonumber(stats.polls) or 0, tonumber(stats.combatPollsRan) or 0, tonumber(stats.combatPolls) or 0))
+    local failure = L.lastFailure
+    local counts = string.format("%d of %d slot loads ran; in combat %d of %d",
+        tonumber(stats.pollsRan) or 0, tonumber(stats.polls) or 0, tonumber(stats.combatPollsRan) or 0, tonumber(stats.combatPolls) or 0)
+    if failure then
+        counts = string.format("slot %s did not run%s (%s); %s", tostring(failure.slot), failure.combat and " in combat" or "",
+            tostring(failure.reason or failure.error or "it loaded nothing"), counts)
+    end
+    add("slots", failure == nil and L.state ~= "broken", counts)
     return { ok = true, checks = checks, bridge = B.version, build = { n = 4, GetBuildInfo() } }
 end

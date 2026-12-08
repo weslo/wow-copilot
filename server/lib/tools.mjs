@@ -1187,6 +1187,31 @@ async function wowEval(ctx, args) {
   }
 }
 
+/**
+ * After a reload that this helper asked for, the bridge's boot report names the session
+ * before it, from its saved data. The helper knows which session it asked. If the two differ,
+ * saved data did not survive the reload: the one place where that can be told for certain.
+ * Returns a sentence when it was lost, and keeps the finding with the self-test's.
+ */
+function savedDataAfterReload(ctx, hello) {
+  const boot = hello.boot || {};
+  const link = ctx?.activeLink;
+  if (!link || boot.reload !== true || typeof hello.askedSession !== 'string') return null;
+  // Bridges before 0.5 do not say which session came before.
+  if (String(hello.bridge) !== shippedBridgeVersion(ctx.bridgeSource)) return null;
+  const cameBack = boot.previous === hello.askedSession;
+  const config = ctx.config();
+  const record = config.games[link.gameDir]?.selftest;
+  if (record) {
+    const without = (ids) => (Array.isArray(ids) ? ids : []).filter((id) => id !== 'saved');
+    record.failed = cameBack ? without(record.failed) : [...without(record.failed), 'saved'];
+    record.missing = without(record.missing);
+    saveConfig(config, ctx.home);
+  }
+  return cameBack ? null : 'Saved data did not come back after this reload: the bridge has no record of the session before it. '
+    + 'The game keeps the /wcp off switch, the bridge\'s error history and every addon\'s settings in that data, so tell the player; a game patch may have changed how it is stored.';
+}
+
 function describeBoot(hello, addon, ctx) {
   if (hello.protocol !== undefined && hello.protocol !== PROTOCOL) {
     const gameDir = ctx?.chosenGame();
@@ -1196,6 +1221,8 @@ function describeBoot(hello, addon, ctx) {
   const boot = hello.boot || {};
   const build = list(hello.build);
   const lines = [`The interface ${boot.reload ? 'reloaded' : 'loaded'} at ${new Date(hello.stamp).toTimeString().slice(0, 8)}.`];
+  const lost = savedDataAfterReload(ctx, hello);
+  if (lost) lines.push(lost);
   const errors = list(boot.errors);
   const mine = addon ? errors.filter((e) => `${e.msg}\n${e.stack || ''}`.includes(`AddOns/${addon}/`)) : [];
   const others = errors.filter((e) => !mine.includes(e));
@@ -1219,9 +1246,11 @@ function describeBoot(hello, addon, ctx) {
 async function reloadAndWait(ctx, { reason, waitSeconds, waitOnly }) {
   const link = ctx.link();
   let bootId;
+  let asked = null; // the session that was asked to reload
   let prompt = 'shown';
   if (waitOnly && link.state.pendingBoot) {
     bootId = link.state.pendingBoot;
+    asked = link.state.pendingBootSession ?? null;
     link.touchSession(bootId);
     prompt = 'earlier';
   } else {
@@ -1230,7 +1259,10 @@ async function reloadAndWait(ctx, { reason, waitSeconds, waitOnly }) {
     link.saveState();
     link.touchSession(bootId);
     try {
-      await link.connect({ timeoutMs: ctx.ms(42) });
+      const known = await link.connect({ timeoutMs: ctx.ms(42) });
+      asked = known.session;
+      link.state.pendingBootSession = asked;
+      link.saveState();
       const reply = await link.request({ kind: 'reload', reason }, { timeoutMs: ctx.ms(15) });
       if (reply.waiting === 'combat') prompt = 'combat';
       // A bridge of another version shows its button when asked, but cannot say that it did.
@@ -1246,6 +1278,8 @@ async function reloadAndWait(ctx, { reason, waitSeconds, waitOnly }) {
     return { hello, prompt, bootId };
   }
   const hello = await link.waitForBoot(bootId, ctx.ms(waitSeconds));
+  // Only a button that was shown and clicked takes the game straight from that session to this one.
+  if (hello && asked && (prompt === 'shown' || prompt === 'earlier' || prompt === 'combat')) hello.askedSession = asked;
   return { hello, prompt, bootId };
 }
 
@@ -2077,7 +2111,10 @@ async function selftestIfNew(ctx, since) {
   if (bridge !== shippedBridgeVersion(ctx.bridgeSource)) return null;
   const build = buildOf(list(link.hello.build));
   const last = ctx.config().games[link.gameDir]?.selftest;
-  if (!build || !ctx.config().games[link.gameDir] || (last && last.build === build && last.bridge === bridge)) return null;
+  if (!build || !ctx.config().games[link.gameDir]) return null;
+  // Checked already for this build and bridge? A check that failed is made again once in
+  // each new session, so that something which has put itself right does not stay marked.
+  if (last && last.build === build && last.bridge === bridge && (!last.failed?.length || last.session === known.session)) return null;
   const attempt = `${link.gameDir} ${build} ${bridge}`;
   // An attempt that got no answer (a fight, the switch) is not repeated after every tool
   // call: the next one comes a few minutes later.
@@ -2092,12 +2129,20 @@ async function selftestIfNew(ctx, since) {
   }
   if (result.unknown) return null;
   const record = recordOf({ ...result, build: result.build ?? build, bridge: result.bridge ?? bridge });
+  record.session = known.session;
+  // Data found lost after a reload stays a failure until a session shows that it came back.
+  const saved = result.checks.find((check) => check.id === 'saved');
+  if (last?.failed?.includes('saved') && last.build === build && !saved?.ok) {
+    record.failed = [...record.failed.filter((id) => id !== 'saved'), 'saved'];
+    record.missing = record.missing.filter((id) => id !== 'saved');
+  }
   const config = ctx.config();
   if (!config.games[link.gameDir]) return null;
   config.games[link.gameDir].selftest = record;
   saveConfig(config, ctx.home);
-  const why = last ? `The client or the bridge has changed since the last check (build ${last.build}, bridge ${last.bridge}), so the bridge checked again what the client allows. `
-    : 'This is the first contact with this client build, so the bridge checked what the client allows. ';
+  const why = !last ? 'This is the first contact with this client build, so the bridge checked what the client allows. '
+    : last.build === build && last.bridge === bridge ? 'The last self-test had a failure, so the bridge checked again in this session. '
+      : `The client or the bridge has changed since the last check (build ${last.build}, bridge ${last.bridge}), so the bridge checked again what the client allows. `;
   return why + summarizeSelftest(record);
 }
 

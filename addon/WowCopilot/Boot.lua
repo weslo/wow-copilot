@@ -77,7 +77,7 @@ function Boot.report()
     local request = B.helper.expectBoot
     if type(request) ~= "number" and type(request) ~= "string" then request = nil end
     return {
-        request = request, reload = Boot.reload, initial = Boot.initial,
+        request = request, reload = Boot.reload, initial = Boot.initial, previous = B.previousSession,
         errors = B.errors.since(0, 20), errorCount = B.errors.lastId,
         workspaces = Boot.workspaces(), stats = B.db and B.db.stats or nil,
         seconds = math.floor((GetTime() - B.loadedAt) * 10 + 0.5) / 10,

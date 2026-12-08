@@ -184,9 +184,19 @@ local function lowFrameRate()
 end
 
 local function handle(payload)
-    if payload.v ~= B.protocol then
-        -- A helper that speaks another version of the protocol. Say so once, and run nothing.
-        if not L.versionMismatch then
+    if payload.v ~= B.protocol and payload.knock == nil then
+        -- A helper that speaks another version of the protocol: the plugin was updated and the
+        -- bridge was not, or the other way round. Every version does two things for any other,
+        -- so that the two can find out about each other and get back in step: it answers a knock
+        -- with a hello (below), and it shows its reload button when asked. Nothing else is run.
+        local ask = payload.s == B.session and type(payload.reload) == "table" and payload.reload or nil
+        if ask then
+            if ask.id ~= L.reloadAsked then
+                L.reloadAsked = ask.id
+                touch()
+                B.ui.showReload(type(ask.reason) == "string" and ask.reason or nil)
+            end
+        elseif not L.versionMismatch then
             L.versionMismatch = payload.v
             emit("note", { versionMismatch = B.text(payload.v, 20), speaks = B.protocol })
         end

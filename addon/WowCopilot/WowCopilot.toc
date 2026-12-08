@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: wow-copilot bridge
 ## Notes: Lets Claude Code read Lua errors and run interface code in the running game through local files. Type /wcp for status, /wcp off to switch it off.
-## Version: 0.4.0
+## Version: 0.5.0
 ## Category: wow-copilot
 ## Group: WowCopilot
 ## SavedVariables: WowCopilotDB
@@ -16,5 +16,6 @@ Link.lua
 Commands.lua
 Inspect.lua
 Shot.lua
+Selftest.lua
 UI.lua
 Boot.lua

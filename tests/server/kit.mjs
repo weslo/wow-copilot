@@ -5,6 +5,10 @@ import path from 'node:path';
 import * as addons from '../../server/lib/addons.mjs';
 import { adler32 } from '../../server/lib/wire.mjs';
 
+// No test may find, let alone write into, a real game on this computer: the helper looks
+// only where a test tells it to. Child processes inherit this.
+process.env.WOW_COPILOT_GAME_BASES = '';
+
 export const ROOT = path.join(import.meta.dirname, '..', '..');
 export const BRIDGE_SOURCE = path.join(ROOT, 'addon', addons.BRIDGE);
 export const TEMPLATE = path.join(ROOT, 'templates', 'workspace');

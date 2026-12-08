@@ -5,8 +5,8 @@
 //
 // Claude Code passes the tool call as JSON on stdin. Exit code 2 shows stderr to Claude;
 // exit code 0 says nothing. This hook never blocks an edit: the edit has already happened.
-import { spawnSync } from 'node:child_process';
 import path from 'node:path';
+import { luacheck } from '../server/lib/programs.mjs';
 import { findWorkspace } from '../server/lib/workspace.mjs';
 
 function read() {
@@ -36,14 +36,11 @@ async function main() {
   }
   if (!workspace) return 0;
   const relative = path.relative(workspace.root, path.resolve(file)).replace(/\\/g, '/');
-  // The path goes onto a command line on Windows, so only plain names are checked.
+  // The path may go onto a command line on Windows, so only plain names are checked.
   if (relative.startsWith('..') || !/^[A-Za-z0-9_ .\-/]+$/.test(relative)) return 0;
 
-  const options = { cwd: workspace.root, encoding: 'utf8', windowsHide: true, timeout: 20000 };
-  const result = process.platform === 'win32'
-    ? spawnSync(`luacheck "${relative}" --formatter plain --codes --no-color`, { ...options, shell: true })
-    : spawnSync('luacheck', [relative, '--formatter', 'plain', '--codes', '--no-color'], options);
-  if (result.error || !result.stdout) return 0; // luacheck is not installed, or said nothing
+  const result = luacheck([relative, '--formatter', 'plain', '--codes', '--no-color'], workspace.root);
+  if (!result || !result.stdout) return 0; // luacheck is not installed, or said nothing
 
   const errors = result.stdout.split(/\r?\n/).filter((line) => /: \(E\d+\) /.test(line));
   if (errors.length === 0) return 0;

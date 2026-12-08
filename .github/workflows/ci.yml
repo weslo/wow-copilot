@@ -1,0 +1,84 @@
+name: CI
+
+# Everything here runs against stand-ins: a fake game folder and a mock client in Lua 5.1.
+# No job needs the game, an account or any secret.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: Unit tests (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        node: [20, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      # The tests make commits in throwaway repositories.
+      - name: Give git a name for test commits
+        run: |
+          git config --global user.name "wow-copilot tests"
+          git config --global user.email "tests@example.invalid"
+          git config --global init.defaultBranch main
+      # The shell expands the patterns: node --test does that itself only from version 21.
+      - name: Unit tests
+        shell: bash
+        run: node --test tests/server/*.test.mjs tests/probe/*.test.mjs
+
+  lua:
+    name: Lua lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install luacheck
+        run: sudo apt-get update && sudo apt-get install -y lua-check
+      - name: Lint the bridge and the probe
+        run: luacheck addon probe/addon
+      # With luacheck there, the test of the lint hook runs too (it is skipped without it).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: The lint hook
+        run: node --test --test-name-pattern "lint hook" tests/server/helper.test.mjs
+
+  end-to-end:
+    name: Helper against the bridge in a mock client (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install lupa (Lua 5.1 for Python)
+        run: python -m pip install "lupa>=2.2"
+      - name: Give git a name for test commits
+        run: |
+          git config --global user.name "wow-copilot tests"
+          git config --global user.email "tests@example.invalid"
+          git config --global init.defaultBranch main
+      - name: The helper and the bridge, end to end
+        run: python -I tests/e2e/sim.py
+      - name: The capability probe
+        run: python -I tests/probe/sim.py

@@ -175,6 +175,27 @@ export function installedBridge(gameDir) {
   };
 }
 
+/**
+ * The installed bridge's version and interface number, from two small files. Unlike
+ * installedBridge it does not count the slots, so it is cheap enough to ask at every start.
+ */
+export function bridgeAtAGlance(gameDir) {
+  const dir = path.join(gamePaths(gameDir).addons, BRIDGE);
+  try {
+    if (fs.lstatSync(dir).isSymbolicLink()) return { installed: false };
+    const toc = fs.readFileSync(path.join(dir, `${BRIDGE}.toc`), 'utf8');
+    if (!toc.split(/\r?\n/).some((line) => line.startsWith(MARK))) return { installed: false };
+    const core = fs.readFileSync(path.join(dir, 'Core.lua'), 'utf8');
+    return {
+      installed: true,
+      version: /B\.version\s*=\s*"([^"]+)"/.exec(core)?.[1] ?? null,
+      interface: Number(/^## Interface:\s*(\d+)/m.exec(toc)?.[1] ?? 0) || null,
+    };
+  } catch {
+    return { installed: false };
+  }
+}
+
 /** The ring size setup wrote into the bridge's Config.lua, or 0. One small file, so it is cheap to ask often. */
 export function configuredRing(gameDir) {
   try {
@@ -315,7 +336,14 @@ export function unlinkWorkspace(gameDir, name, addonDir) {
   const state = linkState(addons, name);
   if (!state.exists) return { unlinked: false, reason: 'there is no such entry in AddOns' };
   if (!state.link) return { unlinked: false, reason: 'the entry in AddOns is a real folder, not a link' };
-  if (state.target && !samePath(state.target, fs.realpathSync(addonDir))) {
+  let real = null;
+  try {
+    real = fs.realpathSync(addonDir);
+  } catch {
+    // The workspace folder is gone. Then a link whose own target is gone may be its
+    // leftover, but one that points somewhere is not this workspace's.
+  }
+  if (state.target && (real === null || !samePath(state.target, real))) {
     return { unlinked: false, reason: `the link points somewhere else: ${state.target}` };
   }
   // rmdir removes a junction or a directory link without following it; it cannot remove a

@@ -11,7 +11,7 @@ local B = {}
 ns.B = B
 
 B.addon = ADDON
-B.version = "0.4.0"
+B.version = "0.5.0"
 B.protocol = 1
 B.Json = WowCopilotJson
 
@@ -100,6 +100,14 @@ local function initDB()
     if db.enabled == nil then db.enabled = true end
     if type(db.errors) ~= "table" then db.errors = {} end
     if type(db.stats) ~= "table" then db.stats = {} end
+    -- How many interface sessions this saved data has been through. More than one means it
+    -- was written at the end of a session and read back at the start of the next.
+    db.sessions = (tonumber(db.sessions) or 0) + 1
+    -- The session before this one, as it wrote itself down when it ended (Errors.lua). After a
+    -- reload the helper asked for, the helper knows which session that was, and so can tell
+    -- whether saved data really came back.
+    local last = type(db.lastSession) == "table" and db.lastSession.session or nil
+    B.previousSession = type(last) == "string" and last or nil
     B.db = db
 end
 

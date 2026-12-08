@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { BRIDGE, PROTOCOL, configuredRing, emptySlotLua, installedBridge, slotLua, writeSession, writeSlot } from './addons.mjs';
 import { gamePaths } from './game.mjs';
-import { acquireLock, readJson, writeJson } from './home.mjs';
+import { acquireLock, gameKey, readJson, writeJson } from './home.mjs';
 import { findSavedVariables } from './savedvars.mjs';
 import { FrameAssembler, LogTail } from './wire.mjs';
 
@@ -89,7 +89,10 @@ export class Link {
     this.home = home;
     this.scale = scale;
     this.paths = gamePaths(gameDir);
-    this.stateFile = path.join(home, 'state.json');
+    // What the helper remembers and the lock it holds are per game folder: each has its own
+    // slot ring. (Before version 0.5 there was one state.json and one lock.json for everything.)
+    this.key = gameKey(gameDir);
+    this.stateFile = path.join(home, `link-${this.key}.json`);
     this.tail = new LogTail(this.paths.generalLog);
     this.frames = new FrameAssembler();
     this.replies = new Map();
@@ -104,8 +107,9 @@ export class Link {
   /** Takes the single-writer lock and loads the state kept between runs. */
   open() {
     if (this.release) return;
-    this.release = acquireLock(this.home);
-    const state = readJson(this.stateFile, null);
+    this.release = acquireLock(this.home, `lock-${this.key}.json`);
+    const old = readJson(path.join(this.home, 'state.json'), null);
+    const state = readJson(this.stateFile, null) ?? (old && typeof old === 'object' ? { serverId: old.serverId, nextId: old.nextId } : null);
     this.state = state && typeof state === 'object' ? state : {};
     if (!/^[0-9a-f]{8}$/.test(this.state.serverId || '')) this.state.serverId = crypto.randomBytes(4).toString('hex');
     if (!Number.isInteger(this.state.nextId) || this.state.nextId < 1) this.state.nextId = 1;
@@ -157,10 +161,14 @@ export class Link {
   onMessage(message) {
     const body = message.body;
     if (body.v !== PROTOCOL) {
+      // A bridge of another version: the plugin was updated and the bridge was not, or the
+      // other way round. Every version says hello in the same shape, so the helper can tell
+      // which bridge is running and where its slot ring stands. Nothing else of it is read.
       this.versionMismatch = body.v;
-      return;
+      if (body.t !== 'hello') return;
+    } else {
+      this.versionMismatch = undefined;
     }
-    this.versionMismatch = undefined;
     // Positions and command numbers are whole and of ordinary size. A line that says otherwise
     // did not come from the bridge, and believing it would spoil the helper's own numbering.
     const count = (value) => Number.isSafeInteger(value) && value >= 0 && value < 2 ** 40;
@@ -175,7 +183,7 @@ export class Link {
     };
     const data = body.d && typeof body.d === 'object' ? body.d : {};
     if (body.t === 'hello') {
-      this.hello = { ...data, session: message.session, stamp: message.stamp };
+      this.hello = { ...data, session: message.session, stamp: message.stamp, protocol: body.v };
     } else if (body.t === 'reply' && count(data.id)) {
       this.replies.set(data.id, { session: message.session, data, stamp: message.stamp });
     } else if (body.t === 'note' && count(data.deferred)) {
@@ -201,8 +209,14 @@ export class Link {
    */
   checkProtocol() {
     if (this.versionMismatch === undefined) return;
-    throw new LinkError('protocol', `The bridge in the game speaks version ${Number(this.versionMismatch) || '?'} of the protocol and this helper speaks ${PROTOCOL}. `
-      + 'Run wow_setup to install the matching bridge, then reload the interface.');
+    throw this.protocolError(this.versionMismatch, null);
+  }
+
+  /** The error for a bridge of another protocol version. The tools add what to do about it. */
+  protocolError(speaks, bridge) {
+    const version = /^\d+(\.\d+){1,3}$/.test(String(bridge)) ? String(bridge) : null;
+    return new LinkError('protocol', `The bridge ${version ? `running in the game is version ${version}, which` : 'in the game'} speaks version ${Number(speaks) || '?'} `
+      + `of the protocol, and this helper speaks version ${PROTOCOL}. Until they match, the game runs nothing this helper sends.`, { running: version });
   }
 
   savedFile() {
@@ -225,6 +239,8 @@ export class Link {
     const ring = Math.max(0, Math.min(Math.floor(Number(this.hello.ring) || 0), this.ringOnDisk()));
     return {
       ...this.last,
+      protocol: this.hello.protocol ?? PROTOCOL,
+      bridge: this.hello.bridge,
       cursor: Math.max(0, Math.min(Math.floor(this.last.cursor), ring)),
       ring,
       timing: this.timingOf(this.hello),
@@ -333,12 +349,27 @@ export class Link {
     for (;;) {
       this.catchUp();
       const reply = this.replies.get(id);
-      if (reply) return reply.data;
+      if (reply) {
+        this.lastReplyAt = Date.now();
+        return reply.data;
+      }
       let known = this.known;
       if (!known) {
         // The session ended under us (the player reloaded). Find the new one and send again.
         known = await this.connect();
         deadline = null;
+      }
+      if (known.protocol !== PROTOCOL) {
+        // The one thing every version does for any other: show its reload button, so that a
+        // bridge that was updated on disk can be loaded with a click. It sends no answer back.
+        if (command.kind !== 'reload' || known.cursor >= known.ring) throw this.protocolError(known.protocol, known.bridge);
+        const upTo = Math.min(known.ring, known.cursor + estimatePolls(this.idleSeconds(known), known.timing) + 3);
+        const reason = typeof command.reason === 'string' ? command.reason.slice(0, 160) : undefined;
+        for (let n = known.cursor + 1; n <= upTo; n++) {
+          writeSlot(this.paths.addons, n, slotLua(n, { s: known.session, reload: { id, reason } }));
+          this.written.set(n, signature(known.session));
+        }
+        return { id, kind: 'reload', ok: true, shown: null, otherProtocol: known.protocol };
       }
       if (this.budgetGone === known.session) {
         throw new LinkError('budget', 'The bridge has written as much to the game log as it allows itself in one interface session, and has gone quiet. '

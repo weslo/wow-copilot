@@ -116,25 +116,33 @@ export function parseSavedVariables(text) {
   return result;
 }
 
-/** Finds `<game>\WTF\Account\<any>\SavedVariables\<file>` and returns the newest match, or null. */
-export function findSavedVariables(gameDir, fileName) {
+/**
+ * Every `<game>\WTF\Account\<account>\SavedVariables\<file>`, newest first. The game keeps one
+ * such file per account, and writes it when that account logs out or reloads.
+ */
+export function savedVariablesByAccount(gameDir, fileName) {
   const accounts = path.join(gameDir, 'WTF', 'Account');
-  let best = null;
   let names = [];
   try {
     names = fs.readdirSync(accounts);
   } catch {
-    return null;
+    return [];
   }
+  const found = [];
   for (const account of names) {
     const file = path.join(accounts, account, 'SavedVariables', fileName);
     try {
       const stat = fs.statSync(file);
-      if (!best || stat.mtimeMs > best.mtimeMs) best = { file, mtimeMs: stat.mtimeMs, size: stat.size };
+      found.push({ account, file, mtimeMs: stat.mtimeMs, size: stat.size });
     } catch {
       // no file for this account
     }
   }
-  return best;
+  return found.sort((a, b) => b.mtimeMs - a.mtimeMs);
+}
+
+/** The newest of those files, whichever account wrote it, or null. */
+export function findSavedVariables(gameDir, fileName) {
+  return savedVariablesByAccount(gameDir, fileName)[0] ?? null;
 }
 

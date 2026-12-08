@@ -15,5 +15,8 @@ The game runs the addon straight from the workspace through one link in its AddO
 Either way the game picks the change up at its next reload or login. Use `wow_reload` to ask
 the player for one.
 
+When wow-copilot is set up in more than one game folder, a workspace belongs to the one it
+is linked into. `wow_link` with `game_dir` links it into another one that has been set up.
+
 If no game folder is recorded yet, use the `setup` skill instead: it installs the bridge and
 links the workspace in one go.

@@ -8,8 +8,9 @@
 --   inspect  one of the fixed, read-only questions in Inspect.lua
 --   screenshot  have the game take a screenshot
 --   reload   show the player a button that reloads the interface
+--   selftest check what this client still allows (Selftest.lua); only looks
 --
--- During combat eval, load, inspect and screenshot wait until combat ends: the bridge
+-- During combat eval, load, inspect, screenshot and selftest wait until combat ends: the bridge
 -- carries nothing about a fight out of the game while the fight is on, and does not change
 -- the interface under the player's hands. Errors and acknowledgements still go out.
 
@@ -24,7 +25,7 @@ B.commands = C
 -- when the fight ends. Questions and screenshots are dropped: the helper asks again later,
 -- and a picture nobody is waiting for should not appear in the player's Screenshots folder.
 local WAITS_FOR_COMBAT = { eval = true, load = true }
-local NOT_IN_COMBAT = { inspect = true, screenshot = true }
+local NOT_IN_COMBAT = { inspect = true, screenshot = true, selftest = true }
 local MAX_WAITING = 20
 
 ---------------------------------------------------------------------------
@@ -261,6 +262,7 @@ local function runEval(cmd)
     out.ms = math.floor((B.now() - t0) * 100 + 0.5) / 100
     return out
 end
+C.runEval = runEval
 
 local handlers = {}
 
@@ -330,6 +332,10 @@ end
 function handlers.screenshot(cmd)
     B.shot.take({ format = cmd.format, frame = cmd.frame }, function(data) reply(cmd, data) end)
     return C.LATER
+end
+
+function handlers.selftest()
+    return B.selftest.run()
 end
 
 function handlers.reload(cmd)

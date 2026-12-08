@@ -222,6 +222,12 @@ class Session:
             variable = self.game.meta(name, "SavedVariables")
             if not variable or not self.mock.loaded[name]:
                 continue
+            if name == "WowCopilot" and self.game.lose_saved:
+                # A client that does not keep the bridge's saved data across this reload.
+                saved = os.path.join(self.game.saved_dir, name + ".lua")
+                if os.path.exists(saved):
+                    os.remove(saved)
+                continue
             text = self.mock.serialize(variable)
             if text is not None:
                 with open(os.path.join(self.game.saved_dir, name + ".lua"), "wb") as handle:
@@ -282,7 +288,8 @@ def main():
     with open(os.path.join(work, "World of Warcraft", ".build.info"), "w", encoding="utf-8") as handle:
         handle.write("Branch!STRING:0|Version!STRING:0|Product!STRING:0\nus|1.60.1.99999|wowf\n")
     node = shutil.which("node")
-    env = dict(os.environ, WOW_COPILOT_HOME=home, WOW_COPILOT_TIME_SCALE=str(SCALE))
+    # No looking for a real game on this computer: the test only ever uses its own folder.
+    env = dict(os.environ, WOW_COPILOT_HOME=home, WOW_COPILOT_TIME_SCALE=str(SCALE), WOW_COPILOT_GAME_BASES="")
     failures = []
     transcript = []
 
@@ -315,6 +322,7 @@ def main():
     expect("doctor", out, "Everything checks out", "ok    Workspace link")
 
     game = Game(game_dir)
+    game.lose_saved = False
     game.launch()
     runner = Runner(game)
     runner.thread.start()
@@ -323,6 +331,43 @@ def main():
         # --- First contact: the bridge is idle and has to be knocked awake -------------
         out = tool("status")
         expect("status", out, "Game: connected", "interface 16001", "of 300 left", ADDON + ": no modules")
+
+        # --- The self-test: run once for a client build the helper has not met ---------
+        expect("the first contact brings a self-test", out, "This is the first contact with this client build",
+               "Self-test for client build 1.60.1.99999 with bridge", "everything wow-copilot needs is there (15 checks)",
+               "Not known yet: saved data comes back after a reload. The next reload that Claude asks for settles it.",
+               "Not available, and not needed: Secret values can be recognised.")
+        check("the self-test is the helper's own words, outside the block of game text", out.index("Self-test for") < out.index("<game-data"))
+        out = tool("status")
+        check("it is not run again for the same build", "Self-test" not in out)
+        out = tool("doctor", selftest=True)
+        expect("the doctor lists every check", out, "ok    Game answers", "ok    Self-test, lanes: A slot was loaded and the answer came back through the log: yes",
+               "ok    Self-test, guard: The eval guard stops a blocked function however its name is put together: yes",
+               "ok    Self-test, api.secret: Secret values can be recognised: no, and not needed", "Everything checks out",
+               "What the game reported for the self-test:", "errors.where: ", "wcp-selftest")
+        check("the guard's own test left nothing behind", runner.in_game(
+            lambda session: session.lua.eval("WowCopilotSelfTestProbe == nil and WowCopilotSelfTestSpace == nil")))
+        check("and is not counted as a blocked call", "stopped by the eval guard" not in tool("status"))
+
+        # A patch arrives: a new build, and with it the client loses its screenshot call.
+        patch = 'GetBuildInfo = function() return "1.60.2", "100000", "Dec 9 2026", 16002 end\n%s'
+        runner.in_game(lambda session: session.lua.execute(patch % "WCP_KEPT_SCREENSHOT, Screenshot = Screenshot, nil"))
+        runner.in_game(lambda session: session.mock.slash("/wcp"))  # the bridge says hello again, with the new build
+        out = tool("eval", code="return 1 + 1")
+        expect("whichever tool makes contact brings the news", out, "1: 2", "The client or the bridge has changed since the last check (build 1.60.1.99999",
+               "Self-test for client build 1.60.2.100000", "1 of 15 checks FAILED: The game can take its own screenshot.", "wow_doctor with selftest: true shows the details")
+        out = tool("status")
+        expect("a failed self-test stays in view", out, "1 of 15 checks FAILED: The game can take its own screenshot.")
+        out = tool("doctor")
+        expect("the doctor fails on it", out, "FAIL  Self-test: Self-test for client build 1.60.2.100000", "check(s) failed")
+        out = tool("doctor", selftest=True)
+        expect("and names the missing call", out, "FAIL  Self-test, api.screenshot: The game can take its own screenshot: NO", "api.screenshot: not there: Screenshot")
+        # The next build puts it back.
+        runner.in_game(lambda session: session.lua.execute(patch.replace("100000", "100001") % "Screenshot = WCP_KEPT_SCREENSHOT"))
+        runner.in_game(lambda session: session.mock.slash("/wcp"))
+        out = tool("status")
+        expect("the next build is checked in its turn", out, "Self-test for client build 1.60.2.100001", "everything wow-copilot needs is there")
+        check("and the failure is gone", "FAILED" not in out)
 
         # --- Running Lua ---------------------------------------------------------------
         expect("eval expression", tool("eval", code="1 + 1"), "returned 1 value", "1: 2")
@@ -510,6 +555,7 @@ def main():
         expect("no questions during a fight", tool("inspect", what="frame", name="Minimap", timeout_seconds=2), "The player is in combat")
         shots_before = sorted(os.listdir(game.shots))
         expect("no screenshots during a fight", tool("screenshot", timeout_seconds=2), "takes no screenshots during a fight")
+        expect("no self-test during a fight either", tool("doctor", selftest=True), "ok    Game answers", "FAIL  Self-test: The player is in combat")
         write_module("Clock.lua", CLOCK.replace("ClockVersion = 1", "ClockVersion = 5"))
         expect("a change waits for the fight to end", tool("apply", timeout_seconds=2), "The player is in combat, so the change waits")
         check("nothing changed during the fight", runner.in_game(lambda session: session.lua.globals().TestUI_ClockVersion) == 2)
@@ -639,6 +685,26 @@ def main():
         expect("reload", out, "The interface reloaded", "Clock enabled")
         check("the game went through another reload", runner.sessions == 4)
 
+        # Saved data that does not survive a reload: noticed at the one moment it can be told
+        # for certain, a reload the helper asked for, and kept in view until a reload keeps it.
+        game.lose_saved = True
+        runner.auto_reload = True
+        out = tool("reload", reason="Checking that saved data comes back.")
+        runner.auto_reload = False
+        game.lose_saved = False
+        expect("lost saved data is noticed", out, "The interface reloaded", "Saved data did not come back after this reload")
+        check("in the helper's own words", out.index("Saved data did not come back") < out.index("<game-data"))
+        out = tool("status")
+        expect("and it stays in view", out, "FAILED: Saved data comes back after a reload")
+        out = tool("status")
+        expect("also after the bridge has looked again in this session", out, "FAILED: Saved data comes back after a reload")
+        runner.auto_reload = True
+        out = tool("reload", reason="And once more, with saved data kept.")
+        runner.auto_reload = False
+        expect("the next reload", out, "The interface reloaded")
+        check("which keeps its data, says nothing of the kind", "Saved data did not come back" not in out)
+        check("and clears the finding", "FAILED" not in tool("status"))
+
         out = tool("status")
         expect("status at the end", out, "Game: connected", "Clock enabled", "Lua errors this session: 1")
         left = re.search(r"Slots: (\d+) of 300 left", out)
@@ -674,6 +740,52 @@ def main():
             time.sleep(0.05)
         time.sleep(0.6)
         expect("a reload gives the budget back", tool("eval", code="return 3"), "1: 3")
+
+        # --- An update: the plugin and the bridge in the game are no longer one version ---
+        def reload_game():
+            before = runner.sessions
+            runner.in_game(lambda session: session.lua.execute("__mock.reloadRequested = true"))
+            until = time.time() + 20
+            while time.time() < until and runner.sessions == before:
+                time.sleep(0.05)
+            time.sleep(0.6)
+
+        expect("setup with the usual budget", tool("setup", game_dir=game_dir, workspace_dir=workspace, log_budget_mb=200), "updated")
+        core = os.path.join(game.addons, "WowCopilot", "Core.lua")
+        with open(core, "r", encoding="utf-8") as handle:
+            shipped = handle.read()
+        other = shipped.replace("B.protocol = 1", "B.protocol = 2")
+        other = re.sub(r'B\.version = "[^"]+"', 'B.version = "9.9.9"', other)
+        check("the test can make a bridge of another version", other != shipped and "B.protocol = 2" in other)
+        with open(core, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(other)
+        reload_game()  # the game now runs a bridge that speaks another version of the protocol
+
+        out = tool("status")
+        expect("a bridge of another version is named", out, "Game: answering, but not usable yet",
+               "running in the game is version 9.9.9, which speaks version 2 of the protocol", "Run wow_setup: it installs bridge")
+        out = tool("eval", code="WCP_OTHER_VERSION = true return 1")
+        expect("nothing is sent to it", out, "the game runs nothing this helper sends", "Run wow_setup")
+        time.sleep(0.5)
+        check("and nothing ran", runner.in_game(lambda session: session.lua.globals().WCP_OTHER_VERSION) is None)
+
+        expect("setup installs the matching bridge", tool("setup", game_dir=game_dir, workspace_dir=workspace), "Bridge addon: updated")
+        with open(core, "r", encoding="utf-8") as handle:
+            check("the bridge on disk is the shipped one again", handle.read() == shipped)
+        out = tool("status")
+        expect("now only a reload is missing", out, "is installed, and the game loads it at its next reload: call wow_reload")
+
+        # The old bridge cannot run commands for this helper, but it shows its reload button.
+        sessions = runner.sessions
+        runner.auto_reload = True
+        out = tool("reload", reason="Loading the updated bridge.")
+        runner.auto_reload = False
+        expect("one click loads the new bridge", out, "The interface reloaded", "Clock enabled")
+        check("the game reloaded once for it", runner.sessions == sessions + 1)
+        out = tool("status")
+        expect("and the two are in step again", out, "Game: connected")
+        check("no advice is left over", "wow_setup" not in out and "9.9.9" not in out)
+        expect("commands run again", tool("eval", code="return 6 * 7"), "1: 42")
     finally:
         runner.stop.set()
         runner.thread.join(timeout=10)

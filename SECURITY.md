@@ -169,7 +169,12 @@ These are known and accepted. They are listed so nobody has to find them out.
   for transport, not encrypted. Any program on your computer that can read your game folder
   can read it.
 - **The plugin folder and your workspace are trusted.** The helper runs code from the first
-  and hands code from the second to the game. Protect them like any code you run.
+  and hands code from the second to the game. Protect them like any code you run. A
+  workspace you cloned from someone else is their code: read it before you apply it.
+  The helper itself starts three other programs and no more: git, luacheck if it is
+  installed, and Windows' `reg` to find the game. None is started by bare name from the
+  folder you have open, where Windows would look first: git starts from Node's own folder,
+  the other two by their full path.
 - **Blizzard can change the client.** A patch may close a channel this tool uses. Then that
   part stops working; nothing unsafe takes its place without a new decision.
 
@@ -185,8 +190,17 @@ against the public mirror on github.com.
 | `Logs\General.log` | The bridge's answers, until the next game launch. Up to 200 MB per interface session unless you set another budget at setup. |
 | `WTF\...\SavedVariables\WowCopilot.lua` | The on/off switch, counters, and the last 30 Lua errors with their stacks. |
 | `Screenshots` | Pictures the game took on request. The helper deletes the ones it asked for in a format you do not use. |
-| The helper's folder (`%LOCALAPPDATA%\wow-copilot` on Windows) | Settings, link state, the last 40 pictures cut for Claude, and the copy of the interface source. |
+| The helper's folder (`%LOCALAPPDATA%\wow-copilot` on Windows) | Settings and link state per game folder, the result of the last self-test, the last 40 pictures cut for Claude, and the copy of the interface source. |
 | Your workspace | Your addon, as a git repository. |
+
+To find the game, setup reads three things it does not change: the Battle.net launcher's list
+of installed games (`product.db`), two registry keys the game's installer wrote, and the usual
+install folders. It looks only for folder names.
+
+When Claude Code starts in a workspace, a small hook of the plugin compares a few version
+numbers on disk and, if something is out of step after an update or a game patch, says so in
+a sentence. It reads the same files as the doctor, runs nothing in the game, and says nothing
+anywhere else.
 
 What does leave your computer is what Claude reads: tool answers become part of your Claude
 Code session, the same as any file Claude opens. That includes your character's name, where
@@ -197,9 +211,12 @@ screenshot, chat included.
 
 - `/wcp off` in game: the bridge stops loading slots and writes nothing, drops whatever was
   waiting for a fight to end, and takes its reload button off the screen. It stays off across
-  reloads and restarts until `/wcp on`.
+  reloads and restarts until `/wcp on`. The game keeps an addon's saved data per account, so
+  the switch is per account: on a computer with two accounts, each has its own.
 - Untick "wow-copilot bridge" in the game's AddOns list.
-- `node server/cli.mjs uninstall` removes the bridge and its slots from the game folder.
+- Ask Claude to uninstall wow-copilot (`wow_uninstall`). It lists what it would remove and
+  removes it only after you agree: the bridge and its slots, and if you want the link to your
+  addon and the helper's own folder. The README says how to do the same by hand.
 
 ## How this is checked
 
@@ -208,6 +225,12 @@ has tests, numbered the same way, in [tests/server/safety.test.mjs](tests/server
 What needs the bridge running is in [tests/e2e/sim.py](tests/e2e/sim.py): the bridge's guard
 at run time, planted slot files, a stray call, a foreign registration, combat, the kill switch
 across a reload, and the log budget. The plan's Phase 4 section has the review table.
+
+The bridge also checks itself in the game. Its self-test, which the helper asks for on every
+new client build, tries the eval guard on two things made for the test: their names are put
+together at run time, as code does to slip past a check that reads text, and the guard has to
+stop both and stay closed. Nothing real is called. `wow_doctor` with `selftest: true` runs it
+on request.
 
 ## Reporting a problem
 

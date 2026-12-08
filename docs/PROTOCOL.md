@@ -131,6 +131,7 @@ The JSON body:
 | `inspect` | `what` (`frame`, `tree`, `api`, `doc`, `addons`, `cvars`, `focus`, `screen`) and its `name`, `names`, `search`, `depth` or `filter` | The answer, as plain values. Nothing is run; names are only looked up. `doc` loads the client's own API documentation on first use. |
 | `screenshot` | `format` (`tga` for one the helper can cut), `frame` | Sent after the client reports the file written: `ok`, `format`, `original` (the player's setting, put back), `physical`, and the frame's `rect`. |
 | `reload` | `reason` | `shown`, or `waiting = "combat"`. The bridge shows a button; only the player's click reloads. |
+| `selftest` | none | `checks` (each `id`, `ok`, `optional`, `detail`), `bridge`, `build`. Only looks; see [The self-test](#the-self-test). |
 
 Nothing is changed or looked at during combat. An `eval` or `load` that arrives then is held,
 announced with a `note`, and run when `PLAYER_REGEN_ENABLED` fires (at most 20 wait at once).
@@ -162,6 +163,8 @@ A slot file calls the global `WowCopilot_Receive(n, payload)`. The bridge hears 
 it is loading slot `n` itself; a call at any other time is counted and ignored. A payload is
 acted on only if it carries the bridge's protocol version and, for commands, this session's
 id; a command id runs once, ids only go up, and a command older than its `exp` is skipped.
+(Two things are done for a payload of another version too: see
+[Versions](#versions-and-what-every-version-understands).)
 None of this is authentication. Other addons share the game's Lua environment and can read the
 session id from the log, so the bridge cannot tell a determined addon from the helper.
 
@@ -183,6 +186,48 @@ setting when the client reports the file, or at the next load if the session end
 A frame's place in the picture is its `GetScaledRect()` times the picture's height over 768.
 The helper cuts that box out, writes a PNG to its own folder, and deletes the TGA when the
 player's own format is something else, so the file can only be its own.
+
+## Versions, and what every version understands
+
+Every slot payload and every message carries the protocol version, `v`. A bridge runs
+commands only from a helper of its own version, and a helper reads answers only from a bridge
+of its own version. After a plugin update the two differ until setup has replaced the bridge
+on disk and the interface has reloaded. So that they can get back in step without the player
+typing anything, three things are the same in every version and will stay so:
+
+| What | Shape | Why |
+|---|---|---|
+| A knock | slot payload `{ v, knock, wall }` | A bridge of any version answers it with a hello |
+| The hello | message `{ v, t = "hello", s, c, d = { bridge, ring, ... } }` | A helper of any version reads it, and so knows which bridge is running and where its slot ring stands |
+| A request for the reload button | slot payload `{ v, s, reload = { id, reason } }` | A bridge of any version shows its "Reload now" button. It sends no answer |
+
+Nothing else crosses a version boundary. The helper names the bridge that is running, says
+whether setup or only a reload is missing, and `wow_reload` uses the third row to get the new
+bridge loaded with one click. The reload itself is still the player's click.
+
+The settings file in the helper's folder has its own layout number. Layout 2 (version 0.5)
+keeps settings per game folder; a layout 1 file is read and carried over, and a file from a
+newer layout is refused rather than guessed at.
+
+## The self-test
+
+`selftest` is a command like the others. The bridge answers with a list of checks, each
+`{ id, ok, optional, detail }`: whether the calls it depends on exist, whether an error in
+code loaded from text names its place, whether the eval guard stops a blocked function whose
+name is put together at run time (tried on two things made for the test), whether saved data
+comes back after a reload, and whether every slot loaded this session ran. It changes
+nothing and shows nothing, and like an inspection it is not run during a fight. The helper
+asks once per client build and bridge version, right after the first tool call that the game
+answered, and keeps the outcome in its settings. A check that failed is made again once in
+each new session.
+
+Whether saved data survives a reload cannot be settled inside one session: a bridge that
+finds no saved data cannot tell a first login from a loss. It is settled after a reload the
+helper asked for. The boot report carries `previous`, the id the session before wrote into
+the saved data as it ended, and the helper knows which session it asked to reload. If the
+two differ, the data did not come back, and the helper says so and records it. What each check
+is called is decided by the helper; from the game come only the ids, the outcomes, and a line
+of detail that is passed on as outside text.
 
 ## Files the helper writes for the bridge
 
@@ -218,3 +263,6 @@ ended, and `wow_errors` falls back to it when the game does not answer.
   themselves or read what the bridge receives. The helper therefore treats everything from the
   game as untrusted data, and nothing the game sends can start a command.
 - A reply costs about 52 KB of log. The bridge stops sending after 200 MB in one session.
+- One game client at a time. Two clients started from one game folder both load the bridge
+  and both read the same slots; the helper talks to whichever said hello last.
+- The bridge's saved data, and with it `/wcp off`, is per game account.

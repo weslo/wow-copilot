@@ -139,23 +139,14 @@ if something the tool depends on is gone.
 
 ## Publishing your addon
 
-Your addon is an ordinary addon in a git repository of your own, so it can be shared like
-any other. Ask Claude to "publish my addon". It:
+Your addon is an ordinary addon in a git repository of your own, so you can share it like
+any other: push the repository wherever you like, or hand someone the addon's folder.
 
-1. checks that the addon works without wow-copilot, and tells you what would become public
-   (the whole workspace repository, and the name and email address on its history);
-2. writes the version and a small release workflow into your workspace, and tags it;
-3. builds the release on your computer so you can look at it: a zip with your addon's folder
-   in it, and a `release.json` that tells addon managers it is for the Forever client;
-4. with your yes at each step, creates a repository on GitHub and pushes the tag. GitHub then
-   builds the same two files and attaches them to a release.
-
-After that, other players can install it with an addon manager, for example
-`instawow install github:<you>/<repository>`, or by unpacking the zip into
-`Interface\AddOns`. wow-copilot itself puts nothing online: the push is yours. Your own game
-keeps running the addon from your workspace.
-
-Only GitHub releases are handled. For CurseForge or Wago, upload the zip yourself.
+There is also a `wow_release` tool and a `publish` skill that prepare a versioned release
+for GitHub, with a zip and a `release.json` that addon managers read. **That part is
+untried.** It was built and tested on one computer, its workflow has never run on GitHub,
+and it is not being worked on. If you use it, look at what it produces before you rely on
+it. wow-copilot itself puts nothing online: any push is yours.
 
 ## Uninstalling
 
@@ -229,7 +220,7 @@ Your addon lives in your own repository, not in this one.
 | `wow_setup`, `wow_link` | Install or update the bridge and create a workspace (with `plan: true`, only say what would happen); link a workspace into the game |
 | `wow_doctor` | Check the installation; with `selftest: true`, check what this game build still allows |
 | `wow_uninstall` | Say what an uninstall would remove; with `confirm: true`, remove it |
-| `wow_release` | Check that your addon is ready to publish, prepare a versioned release, and build its zip locally. It never goes online |
+| `wow_release` | Untried: check that your addon is ready to publish, prepare a versioned release, and build its zip locally. It never goes online |
 
 The same tools run from a terminal, which is handy when developing wow-copilot itself. Run
 them from a workspace folder:

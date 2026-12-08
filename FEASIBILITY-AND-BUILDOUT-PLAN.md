@@ -13,10 +13,9 @@
   is built, also on 2026-12-07: the plugin installs from GitHub into a clean Claude Code
   configuration, finds the game, plans before it writes, updates with one reload, checks
   itself on every new game build and can be removed again. Its exit is still open, because
-  it needs a person other than the author on another computer (see Phase 5). Phase 6 is
-  built too: `wow_release` checks an addon, prepares a version and builds its release on the
-  player's computer, and a workflow builds the same on GitHub. Its exit needs a public
-  repository, which is the owner's to decide on.
+  it needs a person other than the author on another computer (see Phase 5). Phase 6,
+  publishing what users build, was abandoned the same day. The code written for it is kept
+  and is untried on GitHub (see Phase 6).
 
 Names: the repo and Claude Code plugin are `wow-copilot`; the in-game bridge addon is
 `WowCopilot`, with helper slots `WowCopilot_Slot_NNNN`.
@@ -274,7 +273,7 @@ One repo serves as both plugin and marketplace, so installation is two commands
 ```
 .claude-plugin/plugin.json, marketplace.json
 skills/         live-build loop, game knowledge, safety rules
-commands/       setup, doctor, publish
+commands/       setup, doctor
 hooks/          lint Lua after edits, record "apply pending"
 .claude-plugin/plugin.json also names the bundled server (not a root .mcp.json: Claude Code
                 would read that as a project setting when the repo itself is opened)
@@ -322,18 +321,16 @@ Created by the setup command at a path the user chooses, with `git init`:
   modules/              one file per thing the user asked for
 CLAUDE.md               generated conventions for this workspace
 .luacheckrc, .gitignore, README.md
-.pkgmeta, .github/workflows/   added when the user decides to publish
 ```
 
 Rules that keep the split clean:
 
 - **The user's addon never depends on the bridge.** It loads and works with the bridge
-  removed, so it can be published as a normal addon. The bridge finds it through an optional
-  registration hook.
+  removed: it is a normal addon. The bridge finds it through an optional registration hook.
 - **Every request becomes a module** that can be enabled, disabled and hot-swapped. The
   runtime tracks each module's frames, events and timers so a swap can tear the old version down.
 - **Git is the undo button.** The tool commits a checkpoint when a change is accepted, so
-  "undo that" is a revert plus an apply. Publishing to GitHub is an explicit command.
+  "undo that" is a revert plus an apply.
 
 ---
 
@@ -653,44 +650,18 @@ client on 2026-12-07.
   load the bridge, and the helper talks to whichever said hello last. A reload button asked
   of a bridge of another protocol version cannot be confirmed, and a second request can miss.
 
-### Phase 6: publishing what users build (built 2026-12-07; the exit needs a public repository)
+### Phase 6: publishing what users build (abandoned 2026-12-07)
 
-- Packager workflow, release metadata addon managers understand, a check that the addon loads
-  without the bridge, GitHub repo creation.
-- **Exit:** a workspace addon installs through an addon manager from its GitHub release.
+The plan was a way to publish a workspace addon, so that it could be installed through an
+addon manager from a GitHub release. It was dropped before that was tried: few players who
+build their own interface will ever publish it, and proving the feature meant creating a
+public repository only for the test.
 
-**What was built** (version 0.6.0 of the plugin and the helper; the bridge stays 0.5.0):
-
-| Plan item | What it became |
-|---|---|
-| Release metadata | Read from the source of instawow's GitHub resolver, not guessed: a zip with the addon's folder at its top, and a `release.json` that names the zip for the `forever` flavour with an interface number from 16000 to 19999. WowUp reads the same file. |
-| Packager workflow | A workflow of about forty lines that `wow_release` writes into the workspace. On a pushed version tag it builds the zip with `git archive`, writes `release.json` and attaches both to a GitHub release. It uses git and GitHub's own tools, no action from anyone else and no secret. The BigWigs packager was not used: this one can be run on the player's computer and held to the helper's own build, and it puts no third party's code into the player's repository. The cost is that CurseForge and Wago are not served. |
-| A check that the addon loads without the bridge | `wow_release` refuses an addon whose Lua uses any of the bridge's names, or whose TOC requires the bridge. The end-to-end simulation goes further: it builds a release, unpacks the zip into a game folder with no bridge in it, and checks that the addon loads and its module runs there. |
-| GitHub repo creation | Left to the publish skill, as the player's step: the helper goes online for nothing here. The skill creates the repository with the GitHub CLI or takes the address of one made by hand, and pushes the tag, each after a yes. |
-| The tool | `wow_release`: `check` says whether the addon is ready and what would become public, down to the name and email address on the history. `prepare` writes the version and the workflow, saves a checkpoint and tags it. `build` makes the release's two files in `dist/`. |
-| Versions | The bridge's version number is no longer tied to the plugin's. It changes only when the bridge does, so this release, which touches the helper alone, asks nobody to run setup and reload. |
-
-**How it was checked:**
-
-- 79 unit tests and the end-to-end simulation pass.
-- The workflow's build script was run here, under bash, on a clone of a prepared workspace.
-  It produced the same `release.json` and the same zip contents as the helper's own build,
-  also with two interface numbers and Windows line ends in the TOC, and it refused a tag
-  that did not match the TOC's version.
-- instawow's own code was asked about a built release, from the copy installed on this
-  computer and with local files only. It accepts it by both of its routes: `release.json`
-  names the zip for the flavour it looks for, and the zip holds an addon folder whose TOC it
-  takes for Forever.
-
-**Still open:**
-
-- **The exit.** No addon has been published and installed yet. That takes a public repository
-  on GitHub under the owner's name, so it waits for the owner's say on which addon and where.
-- **The workflow has not run on GitHub.** Its script has run here; the two steps around it
-  (the checkout, and `gh release create`) have not.
-- **CurseForge and Wago** are not served. The zip in `dist/` can be uploaded there by hand.
-- **Seeing it in the game without the bridge** is the player's to do (untick wow-copilot in
-  the AddOns list, log in, try the addon). The helper cannot watch a game it has no bridge in.
+What had been written by then is kept, because it costs nothing to leave in: the
+`wow_release` tool, the `publish` skill, and the release workflow the tool writes into a
+workspace. It was tested on one computer only. The workflow has never run on GitHub, and no
+addon has been installed from a release. Anyone who takes this up again should treat it as
+untried.
 
 ### Later
 

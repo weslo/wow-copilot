@@ -202,7 +202,8 @@ numbers on disk and, if something is out of step after an update or a game patch
 a sentence. It reads the same files as the doctor, runs nothing in the game, and says nothing
 anywhere else.
 
-Publishing your addon is your own step, not the helper's. `wow_release` checks the addon,
+Publishing your addon is your own step, not the helper's. (The tool for it is untried: it
+was tested on one computer and has never been used against GitHub.) `wow_release` checks the addon,
 writes a version and a release workflow into your workspace and builds the release's zip on
 your computer; it starts no connection. What goes online is the push to GitHub that you agree
 to, and it carries the whole workspace repository: every file in it, every checkpoint with

@@ -5,6 +5,10 @@ description: Publish the player's addon from a wow-copilot workspace. Checks tha
 
 # Publishing the player's addon
 
+**Say this to the player first:** this part of wow-copilot is untried. It was tested on one
+computer only, its workflow has never run on GitHub, and nobody has installed an addon from
+a release it made. It may work as described below; check each result instead of trusting it.
+
 Publishing makes the player's work public under their name. The tool prepares everything on
 their computer and **publishes nothing**: `wow_release` never goes online. What publishes is
 a push to GitHub, which you run for them only after they have said yes to that step.

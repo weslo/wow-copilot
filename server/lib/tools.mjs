@@ -15,7 +15,7 @@ import {
   DEFAULT_INTERFACE, detectGames, detectInstallations, flavorLabel, flavorOf, flavorsIn, gamePaths, isGameDir, isSupportedGame, listAccounts,
   normalizeGameDir, readBuildInfo, sameDir,
 } from './game.mjs';
-import { gameKey, homeDir, loadConfig, readJson, saveConfig } from './home.mjs';
+import { gameKey, homeDir, loadConfig, lockHolder, saveConfig } from './home.mjs';
 import { Link, LinkError } from './link.mjs';
 import { findSavedVariables, parseSavedVariables, savedVariablesByAccount } from './savedvars.mjs';
 import { buildOf, recordOf, runSelftest, summarize as summarizeSelftest } from './selftest.mjs';
@@ -594,23 +594,43 @@ async function wowDoctor(ctx, args) {
   return lines.join('\n');
 }
 
-/** What the helper keeps in its own folder, by name: only these are ever deleted from it. */
+/** The files the helper keeps in its own folder, by name. */
 const HOME_FILES = [/^config\.json$/, /^applied\.json$/, /^state\.json$/, /^lock\.json$/, /^link-[0-9a-f]{12}\.json$/, /^lock-[0-9a-f]{12}\.json$/];
-const HOME_FOLDERS = ['shots', 'sources'];
+
+/**
+ * What the helper itself put into its folder, as paths that may be deleted: the files it
+ * names, the pictures it wrote into shots\, and the copies of the interface source it
+ * fetched into sources\. Anything else in there is not the helper's and stays, so nothing
+ * is lost even when someone pointed WOW_COPILOT_HOME at a folder they use for other things.
+ */
+function helperOwnFiles(home) {
+  const entries = (dir) => {
+    try {
+      return fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+  };
+  const files = [];
+  const checkouts = [];
+  for (const entry of entries(home)) {
+    if (entry.isFile() && HOME_FILES.some((shape) => shape.test(entry.name))) files.push(path.join(home, entry.name));
+  }
+  for (const entry of entries(path.join(home, 'shots'))) {
+    if (entry.isFile() && /^shot-[0-9A-Za-z-]+\.png$/.test(entry.name)) files.push(path.join(home, 'shots', entry.name));
+  }
+  for (const entry of entries(path.join(home, 'sources'))) {
+    // A copy the helper fetched is a real folder, under a name it chose, with a git checkout in it.
+    const dir = path.join(home, 'sources', entry.name);
+    if (entry.isDirectory() && /^wow-ui-source-[a-z_]+$/.test(entry.name) && fs.existsSync(path.join(dir, '.git'))) checkouts.push(dir);
+  }
+  // These are removed afterwards, and only if nothing is left in them.
+  return { files, checkouts, folders: [path.join(home, 'shots'), path.join(home, 'sources'), home] };
+}
 
 /** Another helper that is running right now and holds the lock for this game folder, or null. */
 function otherHelper(ctx, gameDir) {
-  for (const name of [`lock-${gameKey(gameDir)}.json`, 'lock.json']) {
-    const held = readJson(path.join(ctx.home, name), null);
-    if (!held || !Number.isInteger(held.pid) || held.pid === process.pid) continue;
-    try {
-      process.kill(held.pid, 0);
-      return held.pid;
-    } catch (error) {
-      if (error.code === 'EPERM') return held.pid;
-    }
-  }
-  return null;
+  return lockHolder(ctx.home, `lock-${gameKey(gameDir)}.json`) ?? lockHolder(ctx.home, 'lock.json');
 }
 
 /**
@@ -685,26 +705,22 @@ async function wowUninstall(ctx, args) {
   }
 
   if (args.forget) {
-    let names = [];
-    try {
-      names = fs.readdirSync(ctx.home);
-    } catch {
-      // no folder, nothing to forget
-    }
-    const files = names.filter((name) => HOME_FILES.some((shape) => shape.test(name)));
-    const folders = names.filter((name) => HOME_FOLDERS.includes(name));
+    const own = helperOwnFiles(ctx.home);
     const elsewhere = config.sourceDir && !isInside(config.sourceDir, ctx.home) ? config.sourceDir : null;
     if (doIt) {
       ctx.close();
-      for (const name of [...files, ...folders]) fs.rmSync(path.join(ctx.home, name), { recursive: true, force: true });
-      try {
-        fs.rmdirSync(ctx.home); // only when nothing else is left in it
-      } catch {
-        // something that is not the helper's is in there: it stays
+      for (const file of own.files) fs.rmSync(file, { force: true });
+      for (const dir of own.checkouts) fs.rmSync(dir, { recursive: true, force: true });
+      for (const dir of own.folders) {
+        try {
+          fs.rmdirSync(dir); // only when nothing is left in it
+        } catch {
+          // something that is not the helper's is in there: it stays
+        }
       }
     }
     out.push('', `From the helper's own folder ${ctx.home}: its settings, what it remembers about the link, the pictures it cut for Claude and its copy of the interface source `
-      + `(${files.length} file(s), ${folders.length} folder(s)).`);
+      + `(${own.files.length} file(s), ${own.checkouts.length} copy of the source). Anything else in that folder is left where it is.`);
     if (elsewhere) out.push(`Not removed: the copy of the interface source in ${elsewhere}, a folder the player chose.`);
   } else {
     out.push('', `Kept: the helper's own folder ${ctx.home} (settings, pictures, the copy of the interface source). Pass forget: true to remove it too.`);

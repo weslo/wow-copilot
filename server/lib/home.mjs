@@ -84,6 +84,12 @@ function alive(pid) {
   }
 }
 
+/** The process that holds a lock file and is still running, if it is not this one; else null. */
+export function lockHolder(home, name) {
+  const held = readJson(path.join(home, name), null);
+  return held && Number.isInteger(held.pid) && held.pid !== process.pid && alive(held.pid) ? held.pid : null;
+}
+
 /**
  * Only one helper may write into a game folder's slot ring at a time. Returns a function
  * that gives the lock back. Throws when another helper that is still running holds it.
@@ -92,14 +98,12 @@ function alive(pid) {
  */
 export function acquireLock(home = homeDir(), name = 'lock.json') {
   const file = path.join(home, name);
-  for (const candidate of new Set([file, path.join(home, 'lock.json')])) {
-    const held = readJson(candidate, null);
-    if (held && held.pid !== process.pid && alive(held.pid)) {
-      const error = new Error(`Another wow-copilot helper (process ${held.pid}) is already driving the game. `
-        + 'Close the other Claude Code session that uses wow-copilot, or wait for it to finish.');
-      error.code = 'locked';
-      throw error;
-    }
+  const pid = lockHolder(home, name) ?? lockHolder(home, 'lock.json');
+  if (pid !== null) {
+    const error = new Error(`Another wow-copilot helper (process ${pid}) is already driving the game. `
+      + 'Close the other Claude Code session that uses wow-copilot, or wait for it to finish.');
+    error.code = 'locked';
+    throw error;
   }
   writeJson(file, { pid: process.pid, at: Date.now() });
   let released = false;

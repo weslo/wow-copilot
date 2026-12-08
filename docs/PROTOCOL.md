@@ -163,6 +163,8 @@ A slot file calls the global `WowCopilot_Receive(n, payload)`. The bridge hears 
 it is loading slot `n` itself; a call at any other time is counted and ignored. A payload is
 acted on only if it carries the bridge's protocol version and, for commands, this session's
 id; a command id runs once, ids only go up, and a command older than its `exp` is skipped.
+(Two things are done for a payload of another version too: see
+[Versions](#versions-and-what-every-version-understands).)
 None of this is authentication. Other addons share the game's Lua environment and can read the
 session id from the log, so the bridge cannot tell a determined addon from the helper.
 

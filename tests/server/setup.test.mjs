@@ -352,8 +352,14 @@ test('an uninstall says what it will remove, removes only that, and leaves the p
 
   // Set up again, then everything: the link and the helper's own folder as well.
   assert.equal((await setup()).isError, false);
+  // The helper's folder, with things in it that are not the helper's: someone may have
+  // pointed WOW_COPILOT_HOME at a folder they use for something else.
   fs.mkdirSync(path.join(home, 'shots'));
-  fs.writeFileSync(path.join(home, 'shots', 'shot-1.png'), 'x');
+  fs.writeFileSync(path.join(home, 'shots', 'shot-20261208-101500.png'), 'x');
+  fs.mkdirSync(path.join(home, 'sources', 'wow-ui-source-forever', '.git'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'sources', 'wow-ui-source-forever', 'Blizzard.lua'), '-- fetched');
+  fs.mkdirSync(path.join(home, 'sources', 'my-own-project'));
+  fs.writeFileSync(path.join(home, 'sources', 'my-own-project', 'main.c'), 'int main;');
   fs.writeFileSync(path.join(home, 'my-notes.txt'), 'not the helper\'s');
   const config = loadConfig(home);
   config.sourceDir = path.join(temp('wcp-src-'), 'mirror');
@@ -364,7 +370,9 @@ test('an uninstall says what it will remove, removes only that, and leaves the p
   assert.match(all.text, /Not removed: the copy of the interface source in .*mirror, a folder the player chose\./);
   assert.deepEqual(names(), ['OtherAddon']);
   assert.equal(fs.readFileSync(path.join(root, 'MyUI', 'modules', 'Clock.lua'), 'utf8'), '-- mine\n', 'the workspace is as it was');
-  assert.deepEqual(fs.readdirSync(home), ['my-notes.txt'], 'only the helper\'s own files left its folder');
+  assert.deepEqual(fs.readdirSync(home).sort(), ['my-notes.txt', 'sources'], 'only the helper\'s own files left its folder');
+  assert.deepEqual(fs.readdirSync(path.join(home, 'sources')), ['my-own-project'], 'a folder the helper did not fetch is not its to delete');
+  assert.equal(fs.readFileSync(path.join(home, 'sources', 'my-own-project', 'main.c'), 'utf8'), 'int main;');
 });
 
 test('with several accounts the newest saved file counts, and the doctor says how many there are', async () => {

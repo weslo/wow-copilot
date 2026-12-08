@@ -9,13 +9,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   BRIDGE, DEFAULT_RING, MAX_RING, MIN_RING, PROTOCOL, bridgeAtAGlance, checkAddonName, installBridge, installedBridge, linkState, linkWorkspace, listForeign,
-  shippedBridgeVersion, unlinkWorkspace,
+  listOwned, shippedBridgeVersion, uninstallBridge, unlinkWorkspace,
 } from './addons.mjs';
 import {
   DEFAULT_INTERFACE, detectGames, detectInstallations, flavorLabel, flavorOf, flavorsIn, gamePaths, isGameDir, isSupportedGame, listAccounts,
   normalizeGameDir, readBuildInfo, sameDir,
 } from './game.mjs';
-import { homeDir, loadConfig, saveConfig } from './home.mjs';
+import { gameKey, homeDir, loadConfig, readJson, saveConfig } from './home.mjs';
 import { Link, LinkError } from './link.mjs';
 import { findSavedVariables, parseSavedVariables, savedVariablesByAccount } from './savedvars.mjs';
 import { buildOf, recordOf, runSelftest, summarize as summarizeSelftest } from './selftest.mjs';
@@ -591,6 +591,130 @@ async function wowDoctor(ctx, args) {
   lines.push('', failed.length ? `${failed.length} check(s) failed.` : 'Everything checks out.');
   if (details.length) lines.push('', FROM_GAME, 'What the game reported for the self-test:', ...details);
   return lines.join('\n');
+}
+
+/** What the helper keeps in its own folder, by name: only these are ever deleted from it. */
+const HOME_FILES = [/^config\.json$/, /^applied\.json$/, /^state\.json$/, /^lock\.json$/, /^link-[0-9a-f]{12}\.json$/, /^lock-[0-9a-f]{12}\.json$/];
+const HOME_FOLDERS = ['shots', 'sources'];
+
+/** Another helper that is running right now and holds the lock for this game folder, or null. */
+function otherHelper(ctx, gameDir) {
+  for (const name of [`lock-${gameKey(gameDir)}.json`, 'lock.json']) {
+    const held = readJson(path.join(ctx.home, name), null);
+    if (!held || !Number.isInteger(held.pid) || held.pid === process.pid) continue;
+    try {
+      process.kill(held.pid, 0);
+      return held.pid;
+    } catch (error) {
+      if (error.code === 'EPERM') return held.pid;
+    }
+  }
+  return null;
+}
+
+/**
+ * Takes wow-copilot out of a game folder again. Without confirm it only says what it would
+ * remove. It removes its own folders from AddOns and, when asked, the links to workspaces
+ * and its own settings. It never touches a workspace, another addon or the game's WTF folder.
+ */
+async function wowUninstall(ctx, args) {
+  const config = ctx.config();
+  let gameDir = ctx.chosenGame();
+  if (args.game_dir) {
+    const asked = normalizeGameDir(args.game_dir);
+    if (!isGameDir(asked)) throw new ToolError(`Not a game folder (no Interface\\AddOns inside): ${asked}`);
+    gameDir = Object.keys(config.games).find((known) => sameDir(known, asked)) ?? asked;
+  }
+  const doIt = args.confirm === true;
+  const out = [doIt ? 'Removed:' : 'This is what an uninstall would remove. Nothing has been removed yet.', ''];
+
+  if (gameDir && isGameDir(gameDir)) {
+    const { addons } = gamePaths(gameDir);
+    const owned = listOwned(addons);
+    const pid = owned.length ? otherHelper(ctx, gameDir) : null;
+    if (pid && doIt) {
+      throw new ToolError(`Another wow-copilot helper (process ${pid}) is driving this game right now. Close the other Claude Code session first; nothing was removed.`);
+    }
+    if (doIt) {
+      if (ctx.activeLink) ctx.close();
+      const result = uninstallBridge(gameDir);
+      out.push(`From ${addons}: ${result.removed.length} folder(s), the bridge addon and its slots.`);
+    } else {
+      out.push(`From ${addons}: ${owned.length} folder(s), the bridge addon ${BRIDGE} and its slots.`);
+    }
+    const foreign = listForeign(addons);
+    if (foreign.length) out.push(`Left alone, because they are named like wow-copilot's folders but are not its own: ${foreign.join(', ')}.`);
+
+    // The player's own addon works without the bridge, so its link stays unless they say otherwise.
+    const linked = Object.entries(config.workspaces).filter(([, info]) => info.game && sameDir(info.game, gameDir));
+    for (const [root, info] of linked) {
+      const state = linkState(addons, info.addon);
+      if (!state.exists || !state.link) continue;
+      if (!args.unlink) {
+        out.push(`Kept: the link AddOns\\${info.addon} to the workspace ${root}. The addon works without wow-copilot, so the game keeps loading it. Pass unlink: true to remove the link too.`);
+        continue;
+      }
+      if (doIt) {
+        const result = unlinkWorkspace(gameDir, info.addon, path.join(root, info.addon));
+        out.push(result.unlinked ? `The link AddOns\\${info.addon}. The workspace ${root} is untouched.` : `The link AddOns\\${info.addon} was not removed: ${result.reason}.`);
+      } else {
+        out.push(`The link AddOns\\${info.addon}. The workspace ${root} would stay untouched.`);
+      }
+    }
+    if (doIt) {
+      const now = ctx.config();
+      const key = Object.keys(now.games).find((known) => sameDir(known, gameDir));
+      if (key) delete now.games[key];
+      if (now.game && sameDir(now.game, gameDir)) now.game = Object.keys(now.games)[0] ?? null;
+      for (const [root, info] of Object.entries(now.workspaces)) {
+        if (info.game && sameDir(info.game, gameDir)) {
+          if (args.unlink) delete now.workspaces[root];
+          else now.workspaces[root] = { ...info, game: null };
+        }
+      }
+      saveConfig(now, ctx.home);
+    }
+    const saved = savedVariablesByAccount(gameDir, `${BRIDGE}.lua`);
+    if (saved.length) {
+      out.push('', `Not removed, because the helper never changes the game's WTF folder: ${saved.length} file(s) named ${BRIDGE}.lua with the bridge's saved data `
+        + `(its on/off switch and its record of Lua errors), under ${path.join(gameDir, 'WTF', 'Account')}. They are small and harmless; the player can delete them with the game closed.`);
+    }
+  } else {
+    out.push(gameDir ? `The game folder ${gameDir} is gone, so there is nothing to remove from it.` : 'wow-copilot is not set up in any game folder.');
+  }
+
+  if (args.forget) {
+    let names = [];
+    try {
+      names = fs.readdirSync(ctx.home);
+    } catch {
+      // no folder, nothing to forget
+    }
+    const files = names.filter((name) => HOME_FILES.some((shape) => shape.test(name)));
+    const folders = names.filter((name) => HOME_FOLDERS.includes(name));
+    const elsewhere = config.sourceDir && !isInside(config.sourceDir, ctx.home) ? config.sourceDir : null;
+    if (doIt) {
+      ctx.close();
+      for (const name of [...files, ...folders]) fs.rmSync(path.join(ctx.home, name), { recursive: true, force: true });
+      try {
+        fs.rmdirSync(ctx.home); // only when nothing else is left in it
+      } catch {
+        // something that is not the helper's is in there: it stays
+      }
+    }
+    out.push('', `From the helper's own folder ${ctx.home}: its settings, what it remembers about the link, the pictures it cut for Claude and its copy of the interface source `
+      + `(${files.length} file(s), ${folders.length} folder(s)).`);
+    if (elsewhere) out.push(`Not removed: the copy of the interface source in ${elsewhere}, a folder the player chose.`);
+  } else {
+    out.push('', `Kept: the helper's own folder ${ctx.home} (settings, pictures, the copy of the interface source). Pass forget: true to remove it too.`);
+  }
+
+  out.push('', doIt ? 'If the game is running, the bridge stays in memory until the player reloads or logs out; after that it is gone.'
+    : 'Call wow_uninstall again with confirm: true to do it.');
+  if (doIt) {
+    out.push('The plugin itself is removed in Claude Code: "claude plugin uninstall wow-copilot@wow-copilot", then "claude plugin marketplace remove wow-copilot".');
+  }
+  return out.join('\n');
 }
 
 /**
@@ -1616,6 +1740,22 @@ export const TOOLS = [
     handler: wowSetup,
   },
   {
+    name: 'wow_uninstall',
+    description: 'Take wow-copilot out of the game again: remove the bridge addon and its slot addons from the game\'s AddOns folder. Without confirm it only says '
+      + 'what it would remove: call it that way first, show the player, and pass confirm: true only after they agree. It never touches the workspace, '
+      + 'other addons or the game\'s WTF folder.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        confirm: { type: 'boolean', description: 'Really remove. Without it the tool only describes what it would do.' },
+        unlink: { type: 'boolean', description: 'Also remove the link from AddOns to the workspace addon, so the game stops loading it. The workspace itself stays.' },
+        forget: { type: 'boolean', description: 'Also delete the helper\'s own folder: settings, pictures, and its copy of the interface source.' },
+        game_dir: { type: 'string', description: 'Which game folder, when wow-copilot is set up in more than one.' },
+      },
+    },
+    handler: wowUninstall,
+  },
+  {
     name: 'wow_link',
     description: 'Link the workspace addon into the game\'s AddOns folder, or remove that link with unlink: true. Removing the link never touches the workspace.',
     inputSchema: {
@@ -1650,7 +1790,7 @@ const READ_ONLY = new Set(['wow_status', 'wow_inspect', 'wow_errors', 'wow_addon
 for (const tool of TOOLS) {
   tool.annotations = {
     readOnlyHint: READ_ONLY.has(tool.name),
-    destructiveHint: tool.name === 'wow_eval' || tool.name === 'wow_undo',
+    destructiveHint: ['wow_eval', 'wow_undo', 'wow_uninstall'].includes(tool.name),
     openWorldHint: tool.name === 'wow_source',
   };
 }

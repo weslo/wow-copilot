@@ -302,6 +302,71 @@ test('after a game patch the interface numbers are brought up to date, and a new
   assert.deepEqual([hook(root).stdout, hook(root).status], ['', 0]);
 });
 
+test('an uninstall says what it will remove, removes only that, and leaves the player\'s work alone', async () => {
+  const forever = fakeGame();
+  const home = temp('wcp-home-');
+  const root = path.join(temp('wcp-ws-'), 'ui');
+  const dir = addonsDir(forever);
+  const ctx = context(home, root);
+  const setup = () => callTool(ctx, 'wow_setup', { game_dir: forever, workspace_dir: root, addon_name: 'MyUI', ring_size: 50 });
+  assert.equal((await setup()).isError, false);
+  fs.mkdirSync(path.join(dir, 'OtherAddon'));
+  fs.writeFileSync(path.join(dir, 'OtherAddon', 'OtherAddon.toc'), '## Interface: 16001\n');
+  fs.writeFileSync(path.join(root, 'MyUI', 'modules', 'Clock.lua'), '-- mine\n');
+  const saved = path.join(forever, 'WTF', 'Account', 'TEST', 'SavedVariables', 'WowCopilot.lua');
+  fs.writeFileSync(saved, 'WowCopilotDB = { enabled = false }\n');
+  const names = () => fs.readdirSync(dir).filter((name) => !/^WowCopilot_Slot_/.test(name)).sort();
+  assert.deepEqual(names(), ['MyUI', 'OtherAddon', 'WowCopilot']);
+
+  // Asked without confirm, it only describes. From a terminal too.
+  const plan = await callTool(ctx, 'wow_uninstall', {});
+  assert.match(plan.text, /^This is what an uninstall would remove\. Nothing has been removed yet\./);
+  assert.match(plan.text, /51 folder\(s\), the bridge addon WowCopilot and its slots\./);
+  assert.match(plan.text, /Kept: the link AddOns\\MyUI to the workspace .*The addon works without wow-copilot/);
+  assert.match(plan.text, /Not removed, because the helper never changes the game's WTF folder: 1 file\(s\) named WowCopilot\.lua/);
+  assert.match(plan.text, /Call wow_uninstall again with confirm: true to do it\./);
+  const cli = spawnSync(process.execPath, [path.join(ROOT, 'server', 'cli.mjs'), 'uninstall'], { cwd: root, encoding: 'utf8', env: { ...process.env, WOW_COPILOT_HOME: home } });
+  assert.match(cli.stdout, /Nothing has been removed yet\./);
+  assert.equal(fs.readdirSync(dir).length, 53);
+
+  // Another helper is using the game right now: not under its feet.
+  const lock = path.join(home, `lock-${gameKey(forever)}.json`);
+  fs.writeFileSync(lock, JSON.stringify({ pid: process.ppid, at: Date.now() }));
+  const busy = await callTool(ctx, 'wow_uninstall', { confirm: true });
+  assert.match(busy.text, /Another wow-copilot helper .* is driving this game right now\. .*nothing was removed\./);
+  assert.equal(fs.readdirSync(dir).length, 53);
+  fs.rmSync(lock);
+
+  // The plain uninstall: the bridge goes, the player's addon stays linked and loading.
+  const done = await callTool(ctx, 'wow_uninstall', { confirm: true });
+  assert.equal(done.isError, false, done.text);
+  assert.match(done.text, /^Removed:/);
+  assert.match(done.text, /51 folder\(s\), the bridge addon and its slots\./);
+  assert.match(done.text, /claude plugin uninstall wow-copilot@wow-copilot/);
+  assert.deepEqual(names(), ['MyUI', 'OtherAddon']);
+  assert.ok(fs.lstatSync(path.join(dir, 'MyUI')).isSymbolicLink());
+  assert.equal(fs.readFileSync(saved, 'utf8'), 'WowCopilotDB = { enabled = false }\n', 'the game\'s saved file is not touched');
+  assert.deepEqual(loadConfig(home).games, {});
+  assert.match((await callTool(ctx, 'wow_status', { wait_seconds: 0 })).text, /Game folder: not set up\. Run wow_setup\./);
+  assert.match((await callTool(ctx, 'wow_uninstall', {})).text, /wow-copilot is not set up in any game folder\./);
+
+  // Set up again, then everything: the link and the helper's own folder as well.
+  assert.equal((await setup()).isError, false);
+  fs.mkdirSync(path.join(home, 'shots'));
+  fs.writeFileSync(path.join(home, 'shots', 'shot-1.png'), 'x');
+  fs.writeFileSync(path.join(home, 'my-notes.txt'), 'not the helper\'s');
+  const config = loadConfig(home);
+  config.sourceDir = path.join(temp('wcp-src-'), 'mirror');
+  saveConfig(config, home);
+  const all = await callTool(ctx, 'wow_uninstall', { confirm: true, unlink: true, forget: true });
+  assert.equal(all.isError, false, all.text);
+  assert.match(all.text, /The link AddOns\\MyUI\. The workspace .* is untouched\./);
+  assert.match(all.text, /Not removed: the copy of the interface source in .*mirror, a folder the player chose\./);
+  assert.deepEqual(names(), ['OtherAddon']);
+  assert.equal(fs.readFileSync(path.join(root, 'MyUI', 'modules', 'Clock.lua'), 'utf8'), '-- mine\n', 'the workspace is as it was');
+  assert.deepEqual(fs.readdirSync(home), ['my-notes.txt'], 'only the helper\'s own files left its folder');
+});
+
 test('with several accounts the newest saved file counts, and the doctor says how many there are', async () => {
   const forever = fakeGame();
   const home = temp('wcp-home-');

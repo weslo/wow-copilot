@@ -29,7 +29,7 @@ import {
   upgradeRuntime,
 } from './workspace.mjs';
 
-export const HELPER_VERSION = '0.4.0';
+export const HELPER_VERSION = '0.5.0';
 
 // Marks where text from outside begins in a tool's answer: from the game, from other addons,
 // or from files other people wrote. Everything a tool writes before the mark is the helper's
@@ -251,10 +251,11 @@ function chooseGame(ctx, given, workspaceDir) {
   throw new ToolError(`More than one WoW: Forever installation was found. Pass game_dir as one of:\n${games.map((g) => '  ' + g.dir).join('\n')}`);
 }
 
-/** Is a program there to be run? The command line is fixed text: its name and --version. */
+/** Are git and luacheck there to be run? Both command lines are fixed text. */
 function hasProgram(name) {
   const options = { encoding: 'utf8', windowsHide: true, timeout: 10000, stdio: 'ignore' };
-  const result = process.platform === 'win32' ? spawnSync(`${name} --version`, { ...options, shell: true }) : spawnSync(name, ['--version'], options);
+  // On Windows luacheck is often a .bat file, which only a shell can start.
+  const result = name === 'git' ? spawnSync('git', ['--version'], options) : spawnSync('luacheck --version', { ...options, shell: true });
   return !result.error && result.status === 0;
 }
 

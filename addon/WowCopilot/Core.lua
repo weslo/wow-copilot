@@ -11,7 +11,7 @@ local B = {}
 ns.B = B
 
 B.addon = ADDON
-B.version = "0.4.0"
+B.version = "0.5.0"
 B.protocol = 1
 B.Json = WowCopilotJson
 

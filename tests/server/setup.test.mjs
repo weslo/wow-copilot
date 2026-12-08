@@ -1,0 +1,264 @@
+// Setting up on other people's computers: finding the game, several game folders and
+// accounts, settings from earlier versions, and a setup that says what it will do first.
+//   node --test "tests/server/*.test.mjs"
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import * as addons from '../../server/lib/addons.mjs';
+import * as game from '../../server/lib/game.mjs';
+import { acquireLock, gameKey, loadConfig, saveConfig } from '../../server/lib/home.mjs';
+import { Link } from '../../server/lib/link.mjs';
+import { findSavedVariables, savedVariablesByAccount } from '../../server/lib/savedvars.mjs';
+import { Context, callTool } from '../../server/lib/tools.mjs';
+import { ROOT, fakeGame, temp } from './kit.mjs';
+
+const addonsDir = (gameDir) => path.join(gameDir, 'Interface', 'AddOns');
+
+/** Adds another client next to a fake Forever folder. */
+function addFlavor(foreverDir, folder) {
+  const dir = path.join(path.dirname(foreverDir), folder);
+  fs.mkdirSync(addonsDir(dir), { recursive: true });
+  return dir;
+}
+
+/** Runs `fn` with the helper told to look for games in these World of Warcraft folders only. */
+async function lookingIn(bases, fn) {
+  const before = process.env.WOW_COPILOT_GAME_BASES;
+  process.env.WOW_COPILOT_GAME_BASES = bases.join(path.delimiter);
+  try {
+    return await fn();
+  } finally {
+    process.env.WOW_COPILOT_GAME_BASES = before;
+  }
+}
+
+function context(home, projectDir) {
+  return new Context({ home, pluginRoot: ROOT, projectDir: projectDir || home });
+}
+
+test('a game installed somewhere unusual is found through the launcher\'s own list', { skip: process.platform !== 'win32' }, () => {
+  const short = path.dirname(fakeGame());
+  // A folder name long enough that its length takes two bytes in the launcher's file.
+  const long = path.join(temp('wcp-long-'), 'x'.repeat(140), 'World of Warcraft');
+  fs.mkdirSync(addonsDir(path.join(long, '_forever_')), { recursive: true });
+  const text = (value) => {
+    const bytes = Buffer.from(value.replace(/\\/g, '/'), 'utf8');
+    const length = bytes.length < 128 ? [bytes.length] : [(bytes.length & 0x7f) | 0x80, bytes.length >> 7];
+    return Buffer.concat([Buffer.from([0x0a, ...length]), bytes]);
+  };
+  const db = path.join(temp('wcp-db-'), 'product.db');
+  fs.writeFileSync(db, Buffer.concat([
+    Buffer.from([0x0a, 0x04, 0x77, 0x6f, 0x77, 0x66]), text(short), Buffer.from([0x12, 0x02, 0x65, 0x6e]),
+    text(long), text('C:/No Such Folder/World of Warcraft'), Buffer.from('Z:/cut short'),
+  ]));
+  const found = game.launcherInstallPaths(db);
+  assert.ok(found.some((dir) => game.sameDir(dir, short)), 'a path whose length fits in one byte');
+  assert.ok(found.some((dir) => game.sameDir(dir, long)), 'a path whose length takes two bytes');
+  assert.ok(!found.some((dir) => dir.includes('cut short')), 'text that is not a whole entry is not taken for a path');
+  assert.deepEqual(game.launcherInstallPaths(path.join(temp('wcp-db-'), 'missing.db')), []);
+});
+
+test('only a Forever folder is set up; other clients are named and left alone', async () => {
+  const forever = fakeGame();
+  const base = path.dirname(forever);
+  const retail = addFlavor(forever, '_retail_');
+  addFlavor(forever, '_classic_era_');
+  fs.mkdirSync(path.join(base, 'Data'));
+
+  assert.deepEqual(game.flavorsIn(base).map((flavor) => [flavor.folder, flavor.label, flavor.supported]),
+    [['_classic_era_', 'Classic Era', false], ['_forever_', 'WoW: Forever', true], ['_retail_', 'Retail', false]]);
+  assert.equal(game.normalizeGameDir(base), forever, 'the World of Warcraft folder stands for its Forever client');
+  assert.equal(game.isSupportedGame(retail), false);
+  assert.deepEqual(game.readBuildInfo(retail), { version: '12.0.5.60000', build: 60000, interface: 120005 });
+
+  const home = temp('wcp-home-');
+  const ctx = context(home);
+  const refused = await callTool(ctx, 'wow_setup', { game_dir: retail });
+  assert.equal(refused.isError, true);
+  assert.match(refused.text, /is the Retail client\. wow-copilot works with WoW: Forever only for now, and nothing was written\. Forever is in /);
+  assert.deepEqual(fs.readdirSync(addonsDir(retail)), [], 'nothing was written into the Retail folder');
+  assert.ok(!fs.existsSync(path.join(home, 'config.json')));
+
+  await lookingIn([base], async () => {
+    const plan = await callTool(ctx, 'wow_setup', { plan: true });
+    assert.match(plan.text, /Game folder: .*_forever_ \(client 1\.60\.1\.71309\), found automatically\./);
+    assert.match(plan.text, /Other clients in the same World of Warcraft folder: Classic Era, Retail\. They are not touched\./);
+  });
+
+  // A computer with the game, but not this client of it.
+  const onlyRetail = path.join(temp('wcp-only-'), 'World of Warcraft');
+  fs.mkdirSync(addonsDir(path.join(onlyRetail, '_retail_')), { recursive: true });
+  await lookingIn([onlyRetail], async () => {
+    const none = await callTool(context(temp('wcp-home-')), 'wow_setup', { plan: true });
+    assert.equal(none.isError, true);
+    assert.match(none.text, /but only as Retail\. wow-copilot works with WoW: Forever only for now\./);
+    const doctor = await callTool(context(temp('wcp-home-')), 'wow_doctor', {});
+    assert.match(doctor.text, /FAIL {2}Game folder: not set up, and no WoW: Forever found in the usual places \(found only Retail/);
+  });
+
+  // Two Forever installations: the helper does not pick one by itself.
+  const second = fakeGame();
+  await lookingIn([base, path.dirname(second)], async () => {
+    const both = await callTool(context(temp('wcp-home-')), 'wow_setup', { plan: true });
+    assert.equal(both.isError, true);
+    assert.match(both.text, /More than one WoW: Forever installation was found\. Pass game_dir as one of:/);
+  });
+});
+
+test('setup says what it would do, and a setup that cannot finish does not start', async () => {
+  const forever = fakeGame();
+  const home = temp('wcp-home-');
+  const ctx = context(home);
+  const root = path.join(temp('wcp-ws-'), 'my-ui');
+
+  const plan = await callTool(ctx, 'wow_setup', { plan: true, game_dir: forever, workspace_dir: root, addon_name: 'MyUI', ring_size: 50 });
+  assert.equal(plan.isError, false);
+  assert.match(plan.text, /^This is what setup would do\. Nothing has been written\./);
+  assert.match(plan.text, /Bridge addon: version \d+\.\d+\.\d+ would be installed: AddOns\\WowCopilot and 50 small folders named WowCopilot_Slot_0001 to _0050\./);
+  assert.match(plan.text, /Workspace: would be created at .*my-ui, with the addon "MyUI"/);
+  assert.match(plan.text, /Link: AddOns\\MyUI would point to .*my-ui.MyUI\./);
+  assert.match(plan.text, /Nothing stands in the way\./);
+  assert.deepEqual(fs.readdirSync(addonsDir(forever)), [], 'a plan writes nothing into the game folder');
+  assert.ok(!fs.existsSync(root), 'nor a workspace');
+  assert.ok(!fs.existsSync(path.join(home, 'config.json')), 'nor settings');
+
+  // Three things in the way: a folder with something in it, a name that is taken, a bad ring.
+  fs.mkdirSync(root, { recursive: true });
+  fs.writeFileSync(path.join(root, 'notes.txt'), 'mine');
+  fs.mkdirSync(path.join(addonsDir(forever), 'MyUI'));
+  fs.writeFileSync(path.join(addonsDir(forever), 'MyUI', 'MyUI.toc'), '## Interface: 16001\n');
+  const args = { game_dir: forever, workspace_dir: root, addon_name: 'MyUI', ring_size: 7 };
+  const blocked = await callTool(ctx, 'wow_setup', { ...args, plan: true });
+  assert.match(blocked.text, /In the way:/);
+  assert.match(blocked.text, /ring_size must be a whole number from 50 to 5000\./);
+  assert.match(blocked.text, /my-ui is not empty\. Choose a new or empty folder/);
+  assert.match(blocked.text, /AddOns\\MyUI already exists and is not a link to this workspace\. Choose another addon name/);
+  const failed = await callTool(ctx, 'wow_setup', args);
+  assert.equal(failed.isError, true);
+  assert.match(failed.text, /^Nothing was written, because setup could not finish:/);
+  assert.deepEqual(fs.readdirSync(addonsDir(forever)), ['MyUI'], 'the bridge was not installed either');
+  assert.deepEqual(fs.readdirSync(root), ['notes.txt']);
+
+  // A workspace inside the game folder, or inside the plugin, is refused.
+  const inside = await callTool(ctx, 'wow_setup', { plan: true, game_dir: forever, workspace_dir: path.join(path.dirname(forever), 'ui'), addon_name: 'Other' });
+  assert.match(inside.text, /The workspace cannot be inside the game folder/);
+  const inPlugin = await callTool(ctx, 'wow_setup', { plan: true, game_dir: forever, workspace_dir: path.join(ROOT, 'tests', 'no-such-folder'), addon_name: 'Other' });
+  assert.match(inPlugin.text, /The workspace cannot be inside the plugin folder/);
+
+  // With the way clear it runs, and the next plan says there is little left to do.
+  const good = path.join(temp('wcp-ws-'), 'ui');
+  const done = await callTool(ctx, 'wow_setup', { game_dir: forever, workspace_dir: good, addon_name: 'GoodUI', ring_size: 50 });
+  assert.equal(done.isError, false, done.text);
+  assert.match(done.text, /Bridge addon: installed as AddOns\\WowCopilot/);
+  const again = await callTool(ctx, 'wow_setup', { plan: true, workspace_dir: good });
+  assert.match(again.text, /Game folder: .*, set up before\./);
+  assert.match(again.text, /Bridge addon: version \S+ is installed already; its files and the 50 slots would be checked and repaired\./);
+  assert.match(again.text, /Link: AddOns\\GoodUI already points to /);
+
+  // Settings that were lost: the bridge that is installed keeps its ring size and its id.
+  const id = addons.installedBridge(forever).install;
+  const fresh = context(temp('wcp-home-'));
+  const adopted = await callTool(fresh, 'wow_setup', { game_dir: forever });
+  assert.equal(adopted.isError, false, adopted.text);
+  assert.deepEqual([addons.installedBridge(forever).ring, addons.installedBridge(forever).install], [50, id]);
+});
+
+test('settings written before version 0.5 are carried over', () => {
+  const forever = fakeGame();
+  const home = temp('wcp-home-');
+  const root = path.join(home, 'ws');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
+    v: 1, gameDir: forever, ring: 300, logBudgetMB: 150, installId: 'feedc0de', interface: 16001,
+    workspaces: { [root]: { addon: 'MyUI' } }, sourceDir: 'D:/mirror',
+  }));
+  const config = loadConfig(home);
+  assert.deepEqual(config, {
+    v: 2, game: forever, sourceDir: 'D:/mirror',
+    games: { [forever]: { ring: 300, logBudgetMB: 150, installId: 'feedc0de', interface: 16001 } },
+    workspaces: { [root]: { addon: 'MyUI', game: forever } },
+  });
+  assert.equal(context(home).gameDir(), forever);
+  saveConfig(config, home);
+  assert.deepEqual(loadConfig(home), config, 'saved in the new layout, it reads back the same');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')).gameDir, undefined);
+
+  // Nothing set up yet, and a file from a version that is newer than this one.
+  assert.deepEqual(loadConfig(temp('wcp-home-')), { v: 2, games: {}, game: null, workspaces: {} });
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ v: 3, games: {} }));
+  assert.throws(() => loadConfig(home), /written by a newer version of the plugin/);
+});
+
+test('two game folders are kept apart, and a workspace stays with the one it is linked into', async () => {
+  const first = fakeGame();
+  const second = fakeGame();
+  const home = temp('wcp-home-');
+  const one = path.join(temp('wcp-ws-'), 'one');
+  const two = path.join(temp('wcp-ws-'), 'two');
+  const setup = (gameDir, root, addon) => callTool(context(home), 'wow_setup', { game_dir: gameDir, workspace_dir: root, addon_name: addon, ring_size: 50 });
+  assert.equal((await setup(first, one, 'OneUI')).isError, false);
+  assert.equal((await setup(second, two, 'TwoUI')).isError, false);
+
+  const config = loadConfig(home);
+  assert.deepEqual(Object.keys(config.games), [first, second]);
+  assert.equal(config.game, second, 'the one set up last is used when nothing says otherwise');
+  assert.notEqual(config.games[first].installId, config.games[second].installId);
+  assert.equal(context(home, one).gameDir(), first);
+  assert.equal(context(home, two).gameDir(), second);
+  assert.equal(context(home, home).gameDir(), second);
+
+  const status = await callTool(context(home, one), 'wow_status', { wait_seconds: 0 });
+  assert.match(status.text, new RegExp(`Game folder: ${first.replace(/[\\.()]/g, '\\$&')}`));
+  assert.match(status.text, /Also set up: .*A workspace uses the game folder it is linked into\./);
+  // A tool that is told which workspace to use goes to that workspace's game, wherever it was started.
+  const doctor = await callTool(context(home, two), 'wow_doctor', { workspace_dir: one });
+  assert.match(doctor.text, new RegExp(`ok {4}Game folder: ${first.replace(/[\\.()]/g, '\\$&')}`));
+  assert.match(doctor.text, /ok {4}Workspace link: AddOns\\OneUI points to /);
+
+  // Each game folder has its own slot ring, so its own lock and its own record of the link.
+  const a = new Link({ gameDir: first, home });
+  const b = new Link({ gameDir: second, home });
+  try {
+    a.open();
+    b.open();
+    assert.ok(fs.existsSync(path.join(home, `lock-${gameKey(first)}.json`)));
+    assert.ok(fs.existsSync(path.join(home, `link-${gameKey(second)}.json`)));
+    assert.notEqual(gameKey(first), gameKey(second));
+    assert.equal(gameKey(first), gameKey(first + path.sep), 'the same folder, spelled another way');
+  } finally {
+    a.close();
+    b.close();
+  }
+  // A helper from before version 0.5 holds one lock for everything, and is not walked over.
+  fs.writeFileSync(path.join(home, 'lock.json'), JSON.stringify({ pid: process.ppid, at: Date.now() }));
+  assert.throws(() => acquireLock(home, `lock-${gameKey(first)}.json`), /already driving the game/);
+  fs.rmSync(path.join(home, 'lock.json'));
+
+  // Linking into a game folder that was never set up is refused; moving to one that was is not.
+  const third = fakeGame();
+  const no = await callTool(context(home, one), 'wow_link', { game_dir: third });
+  assert.match(no.text, /wow-copilot is not set up in .*Run wow_setup with that game_dir first\./);
+  const moved = await callTool(context(home, one), 'wow_link', { game_dir: second });
+  assert.equal(moved.isError, false, moved.text);
+  assert.equal(loadConfig(home).workspaces[one].game, second);
+  assert.ok(fs.lstatSync(path.join(addonsDir(second), 'OneUI')).isSymbolicLink());
+});
+
+test('with several accounts the newest saved file counts, and the doctor says how many there are', async () => {
+  const forever = fakeGame();
+  const home = temp('wcp-home-');
+  assert.deepEqual(game.listAccounts(forever), ['TEST']);
+  const saved = (account) => path.join(forever, 'WTF', 'Account', account, 'SavedVariables', 'WowCopilot.lua');
+  fs.mkdirSync(path.dirname(saved('SECOND')), { recursive: true });
+  fs.writeFileSync(saved('TEST'), 'WowCopilotDB = {}\n');
+  fs.writeFileSync(saved('SECOND'), 'WowCopilotDB = {}\n');
+  fs.utimesSync(saved('TEST'), new Date(Date.now() - 60000), new Date(Date.now() - 60000));
+  assert.deepEqual(savedVariablesByAccount(forever, 'WowCopilot.lua').map((file) => file.account), ['SECOND', 'TEST']);
+  assert.equal(findSavedVariables(forever, 'WowCopilot.lua').file, saved('SECOND'));
+  assert.deepEqual(savedVariablesByAccount(forever, 'Nothing.lua'), []);
+
+  const setup = await callTool(context(home), 'wow_setup', { game_dir: forever, ring_size: 50 });
+  assert.match(setup.text, /Accounts: 2 accounts play from this folder\. The bridge loads for each of them, and \/wcp off in game switches it off for the account that types it\./);
+  const doctor = await callTool(context(home), 'wow_doctor', {});
+  assert.match(doctor.text, /ok {4}Accounts: 2 play from this folder; the bridge has run for 2 of them\. \/wcp off in game applies to the account that types it/);
+});

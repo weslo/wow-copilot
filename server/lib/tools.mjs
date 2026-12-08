@@ -8,19 +8,24 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  BRIDGE, DEFAULT_RING, installBridge, installedBridge, linkState, linkWorkspace, listForeign, shippedBridgeVersion,
-  unlinkWorkspace,
+  BRIDGE, DEFAULT_RING, MAX_RING, MIN_RING, checkAddonName, installBridge, installedBridge, linkState, linkWorkspace, listForeign,
+  shippedBridgeVersion, unlinkWorkspace,
 } from './addons.mjs';
-import { DEFAULT_INTERFACE, detectGames, gamePaths, isGameDir, normalizeGameDir, readBuildInfo } from './game.mjs';
+import {
+  DEFAULT_INTERFACE, detectGames, detectInstallations, flavorLabel, flavorOf, flavorsIn, gamePaths, isGameDir, isSupportedGame, listAccounts,
+  normalizeGameDir, readBuildInfo, sameDir,
+} from './game.mjs';
 import { homeDir, loadConfig, saveConfig } from './home.mjs';
 import { Link, LinkError } from './link.mjs';
-import { findSavedVariables, parseSavedVariables } from './savedvars.mjs';
+import { findSavedVariables, parseSavedVariables, savedVariablesByAccount } from './savedvars.mjs';
 import { NEVER, blockedNames, checkSideEffects } from './sidefx.mjs';
 import { crop, decodeTga, encodePng, frameBox, shrink } from './image.mjs';
 import { checkFolderName, describeAddon, follow, listAddons, readSaved, savedFiles, summarize } from './installed.mjs';
 import { MIRROR, defaultSourceDir, fetchSource, readSource, searchSource, sourceStatus } from './source.mjs';
 import { ensureApplied, hashFile, isModuleFile, pendingChanges, saveApplied } from './sync.mjs';
-import { findWorkspace, gitInit, lint, listModules, scaffold, syncToc, tocIsCurrent, upgradeRuntime } from './workspace.mjs';
+import {
+  findWorkspace, gitInit, isEmptyDir, lint, listModules, scaffold, syncToc, templateValues, tocIsCurrent, upgradeRuntime,
+} from './workspace.mjs';
 
 export const HELPER_VERSION = '0.4.0';
 
@@ -63,21 +68,43 @@ export class Context {
     this.historyDir = path.join(pluginRoot, 'templates', 'runtime-history');
     this.errorsSeen = new Map();
     this.activeLink = null;
+    this.focus = undefined;
   }
 
   config() {
     return loadConfig(this.home);
   }
 
-  gameDir() {
+  /**
+   * The game folder a tool acts on when it is not told: the one the current workspace is
+   * linked into, else the one set up last. Null when nothing is set up.
+   */
+  chosenGame(workspace) {
     const config = this.config();
-    if (!config.gameDir) throw new ToolError('wow-copilot is not set up yet: no game folder is recorded. Run wow_setup first.');
-    if (!isGameDir(config.gameDir)) throw new ToolError(`The recorded game folder no longer exists: ${config.gameDir}. Run wow_setup again.`);
-    return config.gameDir;
+    const known = Object.keys(config.games);
+    if (known.length === 0) return null;
+    let current = workspace === undefined ? this.focus : workspace;
+    if (current === undefined) {
+      try {
+        current = this.workspace();
+      } catch {
+        current = null; // a broken wow-copilot.json is reported by the tools that need the workspace
+      }
+    }
+    const bound = current ? config.workspaces[current.root]?.game : null;
+    if (bound && config.games[bound]) return bound;
+    return config.game && config.games[config.game] ? config.game : known[0];
   }
 
-  link() {
-    const gameDir = this.gameDir();
+  gameDir(workspace) {
+    const dir = this.chosenGame(workspace);
+    if (!dir) throw new ToolError('wow-copilot is not set up yet: no game folder is recorded. Run wow_setup first.');
+    if (!isGameDir(dir)) throw new ToolError(`The recorded game folder no longer exists: ${dir}. Run wow_setup again.`);
+    return dir;
+  }
+
+  link(workspace) {
+    const gameDir = this.gameDir(workspace);
     if (!this.activeLink || this.activeLink.gameDir !== gameDir) {
       if (this.activeLink) this.activeLink.close();
       this.activeLink = new Link({ gameDir, home: this.home, scale: this.scale });
@@ -88,10 +115,12 @@ export class Context {
 
   /**
    * The workspace a tool should act on: the one that contains the given or current folder,
-   * or else the only workspace this computer has set up.
+   * or else the only workspace this computer has set up. A tool that was given a folder keeps
+   * to that workspace, and to the game folder it is linked into, for the rest of the call.
    */
   workspace(dir) {
     const found = findWorkspace(dir || this.projectDir || process.cwd());
+    if (dir && found) this.focus = found;
     if (found || dir) return found;
     const known = Object.keys(this.config().workspaces || {}).filter((root) => fs.existsSync(path.join(root, 'wow-copilot.json')));
     return known.length === 1 ? findWorkspace(known[0]) : null;
@@ -158,50 +187,197 @@ function explain(error) {
 // ---------------------------------------------------------------------------
 // Setup, link, doctor
 
-function chooseGame(ctx, given) {
+/** The key under which a game folder is kept in the settings, whatever its spelling. */
+function gameKeyIn(config, dir) {
+  return Object.keys(config.games).find((known) => sameDir(known, dir)) ?? dir;
+}
+
+/** Other clients that sit next to the supported ones, for a sentence: "Retail, Classic Era". */
+function otherClients(installations) {
+  const labels = [];
+  for (const installation of installations) {
+    for (const flavor of installation.flavors) if (!flavor.supported && !labels.includes(flavor.label)) labels.push(flavor.label);
+  }
+  return labels;
+}
+
+function chooseGame(ctx, given, workspaceDir) {
   if (given) {
     const dir = normalizeGameDir(given);
     if (!isGameDir(dir)) throw new ToolError(`Not a game folder (no Interface\\AddOns inside): ${dir}`);
-    return dir;
+    if (!isSupportedGame(dir)) {
+      const forever = flavorsIn(path.dirname(dir)).find((flavor) => flavor.supported);
+      throw new ToolError(`${dir} is the ${flavorLabel(dir)} client. wow-copilot works with WoW: Forever only for now, and nothing was written.`
+        + (forever ? ` Forever is in ${forever.dir}.` : ' No Forever client is installed next to it.'));
+    }
+    return gameKeyIn(ctx.config(), dir);
   }
+  // A workspace that is already linked into a game stays with that game.
   const config = ctx.config();
-  if (config.gameDir && isGameDir(config.gameDir)) return config.gameDir;
+  const bound = workspaceDir ? config.workspaces[path.resolve(workspaceDir)]?.game : null;
+  const known = bound && config.games[bound] ? bound : ctx.chosenGame();
+  if (known && isGameDir(known)) return known;
+  const installations = detectInstallations();
   const games = detectGames();
   if (games.length === 1) return games[0].dir;
   if (games.length === 0) {
-    throw new ToolError('No WoW: Forever installation was found in the usual places. Pass game_dir: the "_forever_" folder inside the World of Warcraft folder.');
+    const others = otherClients(installations);
+    throw new ToolError((others.length
+      ? `World of Warcraft is installed in ${installations.map((i) => i.base).join(', ')}, but only as ${others.join(', ')}. wow-copilot works with WoW: Forever only for now.`
+      : 'No WoW: Forever installation was found in the usual places.')
+      + ' If Forever is installed, pass game_dir: the "_forever_" folder inside the World of Warcraft folder.');
   }
-  throw new ToolError(`More than one installation was found. Pass game_dir as one of:\n${games.map((g) => '  ' + g.dir).join('\n')}`);
+  throw new ToolError(`More than one WoW: Forever installation was found. Pass game_dir as one of:\n${games.map((g) => '  ' + g.dir).join('\n')}`);
 }
 
-async function wowSetup(ctx, args) {
-  const gameDir = chooseGame(ctx, args.game_dir);
-  const build = readBuildInfo(gameDir);
-  const interfaceVersion = build.interface || DEFAULT_INTERFACE;
-  const config = ctx.config();
-  const ring = args.ring_size ?? config.ring ?? DEFAULT_RING;
-  const installId = /^[0-9a-f]{8}$/.test(config.installId || '') ? config.installId : crypto.randomBytes(4).toString('hex');
+/** Is a program there to be run? The command line is fixed text: its name and --version. */
+function hasProgram(name) {
+  const options = { encoding: 'utf8', windowsHide: true, timeout: 10000, stdio: 'ignore' };
+  const result = process.platform === 'win32' ? spawnSync(`${name} --version`, { ...options, shell: true }) : spawnSync(name, ['--version'], options);
+  return !result.error && result.status === 0;
+}
 
-  const out = [];
+function isInside(dir, parent) {
+  const rel = path.relative(path.resolve(parent), path.resolve(dir));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/**
+ * Works out what a setup would do and what stands in its way. Writes nothing, so it serves
+ * both as the answer to "what would this do?" and as the check before anything is written:
+ * a setup that cannot finish does not start.
+ */
+function planSetup(ctx, args) {
+  const config = ctx.config();
+  const wasSetUp = ctx.chosenGame() !== null;
+  const gameDir = chooseGame(ctx, args.game_dir, args.workspace_dir);
+  const paths = gamePaths(gameDir);
+  const build = readBuildInfo(gameDir);
+  const settings = config.games[gameDir] || {};
+  // A bridge that is there although the settings do not know it (they were deleted, say)
+  // keeps its ring size and its id.
   const before = installedBridge(gameDir);
-  const budgetMB = args.log_budget_mb ?? config.logBudgetMB ?? 200;
-  const result = installBridge(gameDir, ctx.bridgeSource, { ring, interfaceVersion, installId, budgetMB });
-  config.gameDir = gameDir;
-  config.ring = ring;
-  config.logBudgetMB = budgetMB;
-  config.installId = installId;
-  config.interface = interfaceVersion;
-  config.workspaces = config.workspaces || {};
-  out.push(`Game folder: ${gameDir}${build.version ? ` (client ${build.version})` : ''}`);
-  out.push(`Bridge addon: ${before.installed ? 'updated' : 'installed'} as AddOns\\${BRIDGE}, version ${shippedBridgeVersion(ctx.bridgeSource)}, `
-    + `with ${result.ring} slot addons (${result.folders} folders in all).`);
+  const hex8 = (value) => (/^[0-9a-f]{8}$/.test(value || '') ? value : null);
+  const plan = {
+    config, gameDir, build, settings, problems: [],
+    how: args.game_dir ? 'as given' : config.games[gameDir] && wasSetUp ? 'set up before' : 'found automatically',
+    interfaceVersion: build.interface || DEFAULT_INTERFACE,
+    ring: args.ring_size ?? settings.ring ?? (before.installed && before.ring >= MIN_RING ? before.ring : DEFAULT_RING),
+    budgetMB: args.log_budget_mb ?? settings.logBudgetMB ?? 200,
+    installId: hex8(settings.installId) ?? hex8(before.install) ?? crypto.randomBytes(4).toString('hex'),
+    before,
+    shipped: shippedBridgeVersion(ctx.bridgeSource),
+    accounts: listAccounts(gameDir).length,
+    others: flavorsIn(path.dirname(gameDir)).filter((flavor) => !flavor.supported).map((flavor) => flavor.label),
+  };
+  const foreign = listForeign(paths.addons);
+  if (foreign.length) {
+    plan.problems.push(`These folders in AddOns use wow-copilot's names but are not its own: ${foreign.join(', ')}. Move or rename them; setup never touches them.`);
+  }
+  if (!Number.isInteger(plan.ring) || plan.ring < MIN_RING || plan.ring > MAX_RING) plan.problems.push(`ring_size must be a whole number from ${MIN_RING} to ${MAX_RING}.`);
+  if (typeof plan.budgetMB !== 'number' || !(plan.budgetMB >= 0.1 && plan.budgetMB <= 100000)) plan.problems.push('log_budget_mb must be a number from 0.1 to 100000.');
 
   if (args.workspace_dir) {
     const root = path.resolve(args.workspace_dir);
-    let workspace = findWorkspace(root);
+    plan.root = root;
+    let workspace = null;
+    try {
+      workspace = findWorkspace(root);
+    } catch (error) {
+      plan.problems.push(error.message);
+    }
     if (workspace && workspace.root !== root) workspace = null; // a workspace above it does not count
+    plan.workspace = workspace;
+    let addon = workspace?.addon;
     if (!workspace) {
-      if (!args.addon_name) throw new ToolError('addon_name is needed to create a new workspace: the name of the addon folder, such as "MyUI".');
+      if (!args.addon_name) {
+        plan.problems.push('addon_name is needed to create a new workspace: the name of the addon folder, such as "MyUI".');
+      } else {
+        try {
+          checkAddonName(args.addon_name);
+          templateValues(args.addon_name, args.addon_title, plan.interfaceVersion, args.addon_slash);
+          addon = args.addon_name;
+        } catch (error) {
+          plan.problems.push(error.message);
+        }
+      }
+      if (!isEmptyDir(root)) plan.problems.push(`${root} is not empty. Choose a new or empty folder for the workspace.`);
+      if (isInside(root, path.dirname(gameDir))) plan.problems.push('The workspace cannot be inside the game folder: the game would load it twice, and a repair of the game could remove it.');
+      if (isInside(root, ctx.pluginRoot)) plan.problems.push('The workspace cannot be inside the plugin folder: that folder is replaced when the plugin updates.');
+    }
+    if (addon) {
+      plan.addon = addon;
+      plan.addonDir = workspace ? workspace.addonDir : path.join(root, addon);
+      const state = linkState(paths.addons, addon);
+      plan.linked = Boolean(state.exists && state.link && state.target && fs.existsSync(plan.addonDir) && sameDir(state.target, fs.realpathSync(plan.addonDir)));
+      if (state.exists && !plan.linked) {
+        plan.problems.push(`AddOns\\${addon} already exists and is not a link to this workspace. ${workspace ? 'Move that folder away' : 'Choose another addon name'}; setup never replaces anything.`);
+      }
+    }
+  }
+  return plan;
+}
+
+function describePlan(plan) {
+  const out = ['This is what setup would do. Nothing has been written.', ''];
+  out.push(`Game folder: ${plan.gameDir}${plan.build.version ? ` (client ${plan.build.version})` : ''}, ${plan.how}.`);
+  if (plan.others.length) out.push(`Other clients in the same World of Warcraft folder: ${plan.others.join(', ')}. They are not touched.`);
+  const folders = `AddOns\\${BRIDGE} and ${plan.ring} small folders named ${BRIDGE}_Slot_0001 to _${String(plan.ring).padStart(4, '0')}`;
+  if (!plan.before.installed) out.push(`Bridge addon: version ${plan.shipped} would be installed: ${folders}.`);
+  else if (plan.before.version !== plan.shipped) out.push(`Bridge addon: would be updated from version ${plan.before.version} to ${plan.shipped}, in ${folders}.`);
+  else out.push(`Bridge addon: version ${plan.shipped} is installed already; its files and the ${plan.ring} slots would be checked and repaired.`);
+  if (plan.accounts > 1) out.push(`Accounts: ${plan.accounts} accounts play from this folder. The bridge would load for each of them.`);
+  if (plan.root) {
+    const git = hasProgram('git');
+    if (plan.workspace) out.push(`Workspace: ${plan.root} exists, with the addon "${plan.workspace.addon}". It would be left as it is, apart from an update of an untouched Runtime.lua.`);
+    else if (plan.addon) {
+      out.push(`Workspace: would be created at ${plan.root}, with the addon "${plan.addon}"`
+        + (git ? ' and a git repository with a first commit.' : '. git is not installed, so it would not be a repository, and wow_checkpoint and wow_undo would not work until it is.'));
+    }
+    if (plan.addon) out.push(`Link: AddOns\\${plan.addon} ${plan.linked ? 'already points' : 'would point'} to ${plan.addonDir}.`);
+  } else {
+    out.push('Workspace: none asked for. Pass workspace_dir and addon_name to create one and link it into the game.');
+  }
+  out.push(`On this computer: Node.js ${process.versions.node}; luacheck ${hasProgram('luacheck') ? 'is installed' : 'is not installed (optional: it catches Lua mistakes before the game sees them)'}.`);
+  out.push('');
+  if (plan.problems.length) out.push('In the way:', ...plan.problems.map((problem) => `  - ${problem}`));
+  else out.push('Nothing stands in the way. Call wow_setup again without plan to do it.');
+  return out.join('\n');
+}
+
+async function wowSetup(ctx, args) {
+  const plan = planSetup(ctx, args);
+  if (args.plan) return describePlan(plan);
+  if (plan.problems.length) {
+    throw new ToolError(`Nothing was written, because setup could not finish:\n${plan.problems.map((problem) => `  - ${problem}`).join('\n')}`);
+  }
+  const { config, gameDir, build, settings, interfaceVersion, ring, budgetMB, installId, before } = plan;
+
+  const out = [];
+  let result;
+  try {
+    result = installBridge(gameDir, ctx.bridgeSource, { ring, interfaceVersion, installId, budgetMB });
+  } catch (error) {
+    if (error.code !== 'EPERM' && error.code !== 'EACCES') throw error;
+    throw new ToolError(`The system refused a write into ${gamePaths(gameDir).addons} (${error.code}). `
+      + 'Other addon managers write there too, so check that the folder is not read-only and that your user may change it. '
+      + 'Setup can be run again: it carries on where it stopped.');
+  }
+  config.games[gameDir] = { ...settings, flavor: flavorOf(gameDir), ring, logBudgetMB: budgetMB, installId, interface: interfaceVersion };
+  config.game = gameDir;
+  // Saved before the workspace is made, so a failure further down leaves the bridge known.
+  saveConfig(config, ctx.home);
+  out.push(`Game folder: ${gameDir}${build.version ? ` (client ${build.version})` : ''}`);
+  out.push(`Bridge addon: ${before.installed ? 'updated' : 'installed'} as AddOns\\${BRIDGE}, version ${plan.shipped}, `
+    + `with ${result.ring} slot addons (${result.folders} folders in all).`);
+  if (plan.accounts > 1) {
+    out.push(`Accounts: ${plan.accounts} accounts play from this folder. The bridge loads for each of them, and /wcp off in game switches it off for the account that types it.`);
+  }
+
+  if (plan.root) {
+    const root = plan.root;
+    let workspace = plan.workspace;
+    if (!workspace) {
       const made = scaffold(ctx.templateDir, root, {
         addon: args.addon_name, title: args.addon_title, interfaceVersion, slash: args.addon_slash,
       });
@@ -219,10 +395,14 @@ async function wowSetup(ctx, args) {
       }
     }
     const linked = linkWorkspace(gameDir, workspace.addon, workspace.addonDir);
-    config.workspaces[workspace.root] = { addon: workspace.addon };
+    const was = config.workspaces[workspace.root]?.game;
+    config.workspaces[workspace.root] = { addon: workspace.addon, game: gameDir };
     out.push(`Link: AddOns\\${workspace.addon} ${linked.already ? 'already points' : 'now points'} to ${workspace.addonDir}.`);
+    if (was && !sameDir(was, gameDir)) {
+      out.push(`The workspace was linked into ${was} before, and that link is still there. The tools now use ${gameDir} for this workspace.`);
+    }
+    saveConfig(config, ctx.home);
   }
-  saveConfig(config, ctx.home);
 
   out.push('', 'Next: the game finds new addon folders at the next login or interface reload, with no restart. '
     + 'If the game is running, ask the player to type /reload once. After that, wow_status shows whether the bridge answers.');
@@ -230,11 +410,16 @@ async function wowSetup(ctx, args) {
 }
 
 async function wowLink(ctx, args) {
-  const gameDir = ctx.gameDir();
   const workspace = ctx.workspace(args.workspace_dir);
   if (!workspace) throw new ToolError('No workspace found: there is no wow-copilot.json in that folder or above it. wow_setup creates one.');
   const config = ctx.config();
-  config.workspaces = config.workspaces || {};
+  let gameDir = ctx.gameDir(workspace);
+  if (args.game_dir) {
+    // Only a game folder that setup has been run for: the bridge has to be there too.
+    const asked = normalizeGameDir(args.game_dir);
+    gameDir = Object.keys(config.games).find((known) => sameDir(known, asked));
+    if (!gameDir) throw new ToolError(`wow-copilot is not set up in ${asked}. Run wow_setup with that game_dir first.`);
+  }
   if (args.unlink) {
     const result = unlinkWorkspace(gameDir, workspace.addon, workspace.addonDir);
     delete config.workspaces[workspace.root];
@@ -244,7 +429,7 @@ async function wowLink(ctx, args) {
       : `Nothing was removed: ${result.reason}.`;
   }
   const result = linkWorkspace(gameDir, workspace.addon, workspace.addonDir);
-  config.workspaces[workspace.root] = { addon: workspace.addon };
+  config.workspaces[workspace.root] = { addon: workspace.addon, game: gameDir };
   saveConfig(config, ctx.home);
   return `AddOns\\${workspace.addon} ${result.already ? 'already points' : 'now points'} to ${workspace.addonDir}. `
     + 'The game loads it at the next login or interface reload.';
@@ -257,17 +442,32 @@ async function wowDoctor(ctx, args) {
   add(major >= 20, 'Node.js', `version ${process.versions.node}`, 'wow-copilot needs Node.js 20 or newer.');
 
   const config = ctx.config();
-  const gameDir = config.gameDir;
+  let workspace = null;
+  try {
+    workspace = ctx.workspace(args.workspace_dir);
+  } catch (error) {
+    add(false, 'Workspace', error.message, 'Repair or restore wow-copilot.json in the workspace folder.');
+  }
+  const gameDir = ctx.chosenGame(workspace);
   if (!gameDir) {
     const games = detectGames();
-    add(false, 'Game folder', games.length ? `not set up yet; found ${games.map((g) => g.dir).join(', ')}` : 'not set up, and none found in the usual places',
-      'Run wow_setup.');
+    const others = otherClients(detectInstallations());
+    add(false, 'Game folder', games.length ? `not set up yet; found ${games.map((g) => g.dir).join(', ')}`
+      : `not set up, and no WoW: Forever found in the usual places${others.length ? ` (found only ${others.join(', ')}, which wow-copilot does not work with yet)` : ''}`,
+    'Run wow_setup.');
   } else if (!isGameDir(gameDir)) {
     add(false, 'Game folder', `${gameDir} no longer has Interface\\AddOns`, 'Run wow_setup with the right game_dir.');
   } else {
     const paths = gamePaths(gameDir);
     const build = readBuildInfo(gameDir);
     add(true, 'Game folder', `${gameDir}${build.version ? `, client ${build.version}` : ''}`);
+    const alsoSetUp = Object.keys(config.games).filter((dir) => !sameDir(dir, gameDir));
+    if (alsoSetUp.length) add(true, 'Other game folders', `also set up: ${alsoSetUp.join(', ')}`);
+    const accounts = listAccounts(gameDir);
+    const bridgeFiles = savedVariablesByAccount(gameDir, `${BRIDGE}.lua`);
+    add(true, 'Accounts', accounts.length === 0 ? 'none yet (nobody has logged in from this folder)'
+      : `${accounts.length} play from this folder; the bridge has run for ${bridgeFiles.length} of them`
+        + (accounts.length > 1 ? '. /wcp off in game applies to the account that types it' : ''));
 
     const foreign = listForeign(paths.addons);
     add(foreign.length === 0, 'Folder names', foreign.length ? `not wow-copilot's own, although named like it: ${foreign.join(', ')}` : 'no conflicts in AddOns',
@@ -290,7 +490,6 @@ async function wowDoctor(ctx, args) {
     add(true, 'Saved file', saved ? `last written ${new Date(saved.mtimeMs).toLocaleString()}` : 'none yet (the bridge has not been through a logout or reload)');
     add(true, 'Game log', fs.existsSync(paths.generalLog) ? paths.generalLog : 'Logs\\General.log does not exist yet (the game writes it when it runs)');
 
-    const workspace = ctx.workspace(args.workspace_dir);
     if (workspace) {
       const state = linkState(paths.addons, workspace.addon);
       const good = state.exists && state.link && state.target && path.resolve(state.target).toLowerCase() === fs.realpathSync(workspace.addonDir).toLowerCase();
@@ -301,13 +500,13 @@ async function wowDoctor(ctx, args) {
       add(true, 'Module list', `${listModules(workspace).length} module file(s)${tocIsCurrent(workspace) ? ', all listed in the TOC' : '; the TOC is out of step, which wow_apply puts right'}`);
       const linted = lint(workspace);
       add(true, 'luacheck', linted ? `${linted.errors.length} error(s), ${linted.warnings.length} warning(s)` : 'not installed (optional; it catches Lua mistakes before a reload)');
-    } else {
+    } else if (!checks.some((check) => check.what === 'Workspace')) {
       add(true, 'Workspace', 'this folder is not a workspace (no wow-copilot.json here or above)');
     }
 
     if (args.ping && bridge.installed) {
       try {
-        const link = ctx.link();
+        const link = ctx.link(workspace);
         link.touchSession();
         const reply = await link.request({ kind: 'ping' }, { timeoutMs: ctx.ms(15) });
         add(reply.ok === true, 'Game answers', `yes; ${Number(reply.remaining) || 0} slots left this session`);
@@ -328,14 +527,20 @@ async function wowDoctor(ctx, args) {
 
 function helperStatus(ctx) {
   const lines = [`Helper: version ${HELPER_VERSION}`];
-  const config = ctx.config();
-  if (!config.gameDir) {
+  const gameDir = ctx.chosenGame();
+  if (!gameDir) {
     lines.push('Game folder: not set up. Run wow_setup.');
     return { lines, ready: false };
   }
-  const build = readBuildInfo(config.gameDir);
-  lines.push(`Game folder: ${config.gameDir}${build.version ? ` (client ${build.version})` : ''}`);
-  const bridge = installedBridge(config.gameDir);
+  const build = readBuildInfo(gameDir);
+  lines.push(`Game folder: ${gameDir}${build.version ? ` (client ${build.version})` : ''}`);
+  const others = Object.keys(ctx.config().games).filter((dir) => !sameDir(dir, gameDir));
+  if (others.length) lines.push(`Also set up: ${others.join(', ')}. A workspace uses the game folder it is linked into.`);
+  if (!isGameDir(gameDir)) {
+    lines.push('That folder no longer has Interface\\AddOns in it. Run wow_setup with the right game_dir.');
+    return { lines, ready: false };
+  }
+  const bridge = installedBridge(gameDir);
   if (!bridge.installed) {
     lines.push('Bridge addon: not installed. Run wow_setup.');
     return { lines, ready: false };
@@ -345,7 +550,7 @@ function helperStatus(ctx) {
     + (bridge.version !== shipped ? ` (this plugin ships ${shipped}; run wow_setup to update)` : ''));
   const workspace = ctx.workspace();
   if (workspace) {
-    const state = linkState(gamePaths(config.gameDir).addons, workspace.addon);
+    const state = linkState(gamePaths(gameDir).addons, workspace.addon);
     lines.push(`Workspace: ${workspace.root}, addon "${workspace.addon}"${state.exists && state.link ? ', linked into the game' : ', NOT linked into the game (run wow_link)'}`);
   }
   return { lines, ready: true };
@@ -606,9 +811,9 @@ function describeLive(reply, workspace, sent) {
 }
 
 async function wowApply(ctx, args) {
-  const gameDir = ctx.gameDir();
   const workspace = ctx.workspace(args.workspace_dir);
   if (!workspace) throw new ToolError('No workspace found: there is no wow-copilot.json in this folder or above it. wow_setup creates one.');
+  const gameDir = ctx.gameDir(workspace);
   const mode = args.mode || 'auto';
   if (!['auto', 'live', 'reload'].includes(mode)) throw new ToolError('mode must be "auto", "live" or "reload".');
   const waitSeconds = args.wait_seconds ?? 90;
@@ -901,7 +1106,8 @@ function sourceDirOf(ctx) {
 }
 
 function describeSource(ctx, status, dir) {
-  const game = ctx.config().gameDir ? readBuildInfo(ctx.config().gameDir) : { version: null };
+  const gameDir = ctx.chosenGame();
+  const game = gameDir ? readBuildInfo(gameDir) : { version: null };
   // The commit's subject is whatever the mirror's owner wrote. Only what was parsed out of it
   // as numbers is said in the helper's own words; an unexpected subject goes after the mark.
   const commit = /^[0-9a-f]{7,40}$/.test(String(status.commit)) ? status.commit : 'unknown';
@@ -1252,12 +1458,14 @@ export const TOOLS = [
   {
     name: 'wow_setup',
     description: 'Install or update the wow-copilot bridge addon and its slot addons in the game\'s AddOns folder and, when workspace_dir is given, '
-      + 'create a workspace repository for the player\'s own addon and link it into the game. Safe to run again. Writes only folders named '
+      + 'create a workspace repository for the player\'s own addon and link it into the game. With plan: true it writes nothing and says what it '
+      + 'would do: call it that way first and show the player. Safe to run again. Writes only folders named '
       + 'WowCopilot or WowCopilot_Slot_NNNN, plus one link to the workspace addon. Ask the player where the workspace should go and what the addon is called.',
     inputSchema: {
       type: 'object',
       properties: {
-        game_dir: { type: 'string', description: 'The "_forever_" folder of the game. Found automatically when left out.' },
+        plan: { type: 'boolean', description: 'Only say what setup would do and what stands in its way. Writes nothing.' },
+        game_dir: { type: 'string', description: 'The "_forever_" folder of the game, or the World of Warcraft folder above it. Found automatically when left out.' },
         workspace_dir: { type: 'string', description: 'Folder for the player\'s workspace repository. Created when it does not exist.' },
         addon_name: { type: 'string', description: 'Folder name of the player\'s addon, such as "MyUI". Letters, digits, _ and -.' },
         addon_title: { type: 'string', description: 'The name shown in the game\'s AddOns list. Defaults to addon_name.' },
@@ -1275,6 +1483,7 @@ export const TOOLS = [
       type: 'object',
       properties: {
         workspace_dir: { type: 'string', description: 'The workspace folder. Defaults to the current project.' },
+        game_dir: { type: 'string', description: 'Which game folder, when wow-copilot is set up in more than one. Defaults to the one the workspace is linked into.' },
         unlink: { type: 'boolean', description: 'Remove the link instead of creating it.' },
       },
     },
@@ -1310,6 +1519,7 @@ for (const tool of TOOLS) {
 export async function callTool(ctx, name, args) {
   const tool = TOOLS.find((t) => t.name === name);
   if (!tool) return { text: `Unknown tool: ${name}`, isError: true };
+  ctx.focus = undefined;
   try {
     const result = await tool.handler(ctx, args && typeof args === 'object' ? args : {});
     // Most tools answer with text; a screenshot adds pictures.

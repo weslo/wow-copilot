@@ -41,7 +41,8 @@ function fill(text, values) {
 const unix = (text) => text.replace(/\r\n/g, '\n');
 const sha256 = (text) => crypto.createHash('sha256').update(unix(text)).digest('hex');
 
-function isEmptyDir(dir) {
+/** Nothing in it (a .git folder aside), or not there at all. */
+export function isEmptyDir(dir) {
   try {
     return fs.readdirSync(dir).filter((name) => name !== '.git').length === 0;
   } catch {

@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { BRIDGE, PROTOCOL, configuredRing, emptySlotLua, installedBridge, slotLua, writeSession, writeSlot } from './addons.mjs';
 import { gamePaths } from './game.mjs';
-import { acquireLock, readJson, writeJson } from './home.mjs';
+import { acquireLock, gameKey, readJson, writeJson } from './home.mjs';
 import { findSavedVariables } from './savedvars.mjs';
 import { FrameAssembler, LogTail } from './wire.mjs';
 
@@ -89,7 +89,10 @@ export class Link {
     this.home = home;
     this.scale = scale;
     this.paths = gamePaths(gameDir);
-    this.stateFile = path.join(home, 'state.json');
+    // What the helper remembers and the lock it holds are per game folder: each has its own
+    // slot ring. (Before version 0.5 there was one state.json and one lock.json for everything.)
+    this.key = gameKey(gameDir);
+    this.stateFile = path.join(home, `link-${this.key}.json`);
     this.tail = new LogTail(this.paths.generalLog);
     this.frames = new FrameAssembler();
     this.replies = new Map();
@@ -104,8 +107,9 @@ export class Link {
   /** Takes the single-writer lock and loads the state kept between runs. */
   open() {
     if (this.release) return;
-    this.release = acquireLock(this.home);
-    const state = readJson(this.stateFile, null);
+    this.release = acquireLock(this.home, `lock-${this.key}.json`);
+    const old = readJson(path.join(this.home, 'state.json'), null);
+    const state = readJson(this.stateFile, null) ?? (old && typeof old === 'object' ? { serverId: old.serverId, nextId: old.nextId } : null);
     this.state = state && typeof state === 'object' ? state : {};
     if (!/^[0-9a-f]{8}$/.test(this.state.serverId || '')) this.state.serverId = crypto.randomBytes(4).toString('hex');
     if (!Number.isInteger(this.state.nextId) || this.state.nextId < 1) this.state.nextId = 1;

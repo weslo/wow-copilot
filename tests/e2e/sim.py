@@ -282,7 +282,8 @@ def main():
     with open(os.path.join(work, "World of Warcraft", ".build.info"), "w", encoding="utf-8") as handle:
         handle.write("Branch!STRING:0|Version!STRING:0|Product!STRING:0\nus|1.60.1.99999|wowf\n")
     node = shutil.which("node")
-    env = dict(os.environ, WOW_COPILOT_HOME=home, WOW_COPILOT_TIME_SCALE=str(SCALE))
+    # No looking for a real game on this computer: the test only ever uses its own folder.
+    env = dict(os.environ, WOW_COPILOT_HOME=home, WOW_COPILOT_TIME_SCALE=str(SCALE), WOW_COPILOT_GAME_BASES="")
     failures = []
     transcript = []
 

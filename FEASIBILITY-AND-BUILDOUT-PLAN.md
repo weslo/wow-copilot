@@ -289,8 +289,9 @@ the game to write slot files, follow `General.log`, parse SavedVariables, pick u
 and offer those to Claude Code as tools. That outside half is the only part that needs a
 runtime (Node), and it holds no addon logic.
 
-Per-user settings (game folder, workspace path, reload preference) use the plugin's
-`userConfig`; state lives in the plugin data directory, which survives updates.
+Settings and state live in a folder of the helper's own (`%LOCALAPPDATA%\wow-copilot` on
+Windows), which survives plugin updates. The first plan was the plugin's `userConfig` and its
+data directory; Phase 5 decided against both, for the reasons in section 8.
 
 MCP tools, first cut:
 
@@ -623,6 +624,8 @@ wrong-session slots.
 | Screen capture | **Decided: not in the core tool.** It could come back as an opt-in fallback if a patch closes the log lane; that would be a new decision. |
 | Go-ahead for Phase 0 | **Given 2026-12-06,** and run the same day. |
 | Lanes for Phases 1 and 2 | **Decided 2026-12-06 from the probe's results:** slot ring in, log file out, screenshots on request, saved variables across reloads, reload by one click. Table in [docs/CAPABILITIES-forever-71309.md](docs/CAPABILITIES-forever-71309.md#decision-the-lanes-for-phases-1-and-2). |
+| Where settings live | **Decided in Phase 5: the helper's own folder, not the plugin's `userConfig` or data directory.** The settings are per game folder and per workspace and are chosen in conversation during setup. A form at install time would be a second place for the same answers, and an install from a shell never shows it. The folder sits outside the plugin's so that the installed plugin, a plugin loaded from a clone and the command line share one lock on the slot ring. The cost: uninstalling the plugin does not remove it, so `wow_uninstall` and the README do. Cheap to revisit. |
+| Other game clients | **Decided in Phase 5: Forever only.** Retail and Classic folders are recognised, named and refused. Settings are kept per game folder, so another client is a table entry and a self-test run away, but none has been measured. |
 
 ---
 

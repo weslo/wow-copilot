@@ -71,7 +71,7 @@ export class Context {
     this.errorsSeen = new Map();
     this.activeLink = null;
     this.focus = undefined;
-    this.selftestTried = new Set();
+    this.selftestTried = new Map();
   }
 
   config() {
@@ -1829,13 +1829,15 @@ async function selftestIfNew(ctx) {
   const last = ctx.config().games[link.gameDir]?.selftest;
   if (!build || !ctx.config().games[link.gameDir] || (last && last.build === build && last.bridge === bridge)) return null;
   const attempt = `${link.gameDir} ${build} ${bridge}`;
-  if (ctx.selftestTried.has(attempt)) return null;
-  ctx.selftestTried.add(attempt);
+  // An attempt that got no answer (a fight, the switch) is not repeated after every tool
+  // call: the next one comes a few minutes later.
+  if (Date.now() - (ctx.selftestTried.get(attempt) ?? 0) < 5 * 60 * 1000) return null;
+  ctx.selftestTried.set(attempt, Date.now());
   let result;
   try {
     result = await runSelftest(link, { timeoutMs: ctx.ms(10), scale: ctx.scale });
   } catch (error) {
-    if (error instanceof LinkError) return null; // the next tool call tries again
+    if (error instanceof LinkError) return null; // tried again later; the tool's own answer stands
     throw error;
   }
   if (result.unknown) return null;

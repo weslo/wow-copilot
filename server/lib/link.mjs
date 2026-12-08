@@ -349,7 +349,10 @@ export class Link {
     for (;;) {
       this.catchUp();
       const reply = this.replies.get(id);
-      if (reply) return reply.data;
+      if (reply) {
+        this.lastReplyAt = Date.now();
+        return reply.data;
+      }
       let known = this.known;
       if (!known) {
         // The session ended under us (the player reloaded). Find the new one and send again.

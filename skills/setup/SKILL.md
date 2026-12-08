@@ -51,8 +51,12 @@ The tool can tell you exactly: `wow_setup` with `plan: true` writes nothing.
   up to date. The `update` skill covers what to do after a plugin update or a game patch.
 - Without git, the workspace is created but is not a repository, so `wow_checkpoint` and
   `wow_undo` do not work. Once git is installed, the first `wow_checkpoint` or the next
-  `wow_setup` makes it one. If git has no name and email set, the workspace gets a
-  placeholder for its own commits and the tool says so. luacheck is optional.
+  `wow_setup` makes it one. If git has no name and email set, checkpoints carry a
+  placeholder author until the player sets their own, and the tool says so. luacheck is
+  optional.
+- A workspace folder that is part of the player's own git repository is left to that
+  repository: the tool makes no checkpoints there and says why. If they want checkpoints and
+  undo, the workspace belongs in a folder of its own, or one their repository ignores.
 - A workspace cloned from somewhere else needs only `wow_setup` with its `workspace_dir`: the
   bridge is installed if it is missing, and the addon is linked.
 - Several accounts on one computer share the game folder, so the bridge loads for all of

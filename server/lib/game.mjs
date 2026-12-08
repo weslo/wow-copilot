@@ -3,6 +3,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { SAFE_CWD } from './programs.mjs';
 
 /**
  * Game flavours: one World of Warcraft folder holds a sub-folder for each client installed.
@@ -110,9 +111,11 @@ function registryInstallPaths() {
     // Names the World of Warcraft folder itself.
     ['HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\World of Warcraft', 'InstallLocation', false],
   ];
+  // By its full path, and not from the project folder: see programs.mjs.
+  const REG = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'reg.exe');
   for (const [key, value, isFlavorFolder] of keys) {
     try {
-      const out = execFileSync('reg', ['query', key, '/v', value], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000, windowsHide: true });
+      const out = execFileSync(REG, ['query', key, '/v', value], { cwd: SAFE_CWD, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000, windowsHide: true });
       const m = new RegExp(`${value}\\s+REG_SZ\\s+(.+)`).exec(out);
       if (!m) continue;
       const dir = m[1].trim().replace(/[\\/]+$/, '');
@@ -149,7 +152,10 @@ export function launcherInstallPaths(file = launcherDatabase()) {
   const found = [];
   const starts = process.platform === 'win32' ? /[A-Za-z]:[\\/]/g : /\/(?:Applications|Users|Volumes|home|mnt|opt)\//g;
   const text = data.toString('latin1');
-  for (let m = starts.exec(text); m; m = starts.exec(text)) {
+  // A real list holds a handful of games. A file made to be slow is not read to the end.
+  let looked = 0;
+  for (let m = starts.exec(text); m && looked < 500; m = starts.exec(text)) {
+    looked += 1;
     const at = m.index;
     // The length is one byte for text under 128 bytes, two for longer text.
     const lengths = [];

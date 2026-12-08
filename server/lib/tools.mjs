@@ -3,7 +3,6 @@
 //
 // Everything a tool returns from the game is data that other players and other addons can
 // influence. Tools mark it as such, and nothing in it is ever treated as an instruction.
-import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,6 +16,7 @@ import {
 } from './game.mjs';
 import { gameKey, homeDir, loadConfig, lockHolder, readJson, saveConfig } from './home.mjs';
 import { Link, LinkError } from './link.mjs';
+import { findProgram, git, hasGit } from './programs.mjs';
 import { findSavedVariables, parseSavedVariables, savedVariablesByAccount } from './savedvars.mjs';
 import { buildOf, recordOf, runSelftest, summarize as summarizeSelftest } from './selftest.mjs';
 import { NEVER, blockedNames, checkSideEffects } from './sidefx.mjs';
@@ -25,8 +25,8 @@ import { checkFolderName, describeAddon, follow, listAddons, readSaved, savedFil
 import { MIRROR, defaultSourceDir, fetchSource, readSource, searchSource, sourceStatus } from './source.mjs';
 import { ensureApplied, hashFile, isModuleFile, pendingChanges, saveApplied } from './sync.mjs';
 import {
-  commitFiles, ensureIdentity, findWorkspace, gitInit, isEmptyDir, lint, listModules, repoState, scaffold, syncInterface, syncToc, templateValues,
-  tocInterfaces, tocIsCurrent, unchangedInGit, upgradeRuntime,
+  commitFiles, findWorkspace, gitInit, isEmptyDir, lint, listModules, repoState, scaffold, syncInterface, syncToc, templateValues,
+  identityArgs, tocInterfaces, tocIsCurrent, unchangedInGit, upgradeRuntime,
 } from './workspace.mjs';
 
 export const HELPER_VERSION = '0.5.0';
@@ -281,14 +281,6 @@ function chooseGame(ctx, given, workspaceDir) {
   throw new ToolError(`More than one WoW: Forever installation was found. Pass game_dir as one of:\n${games.map((g) => '  ' + g.dir).join('\n')}`);
 }
 
-/** Are git and luacheck there to be run? Both command lines are fixed text. */
-function hasProgram(name) {
-  const options = { encoding: 'utf8', windowsHide: true, timeout: 10000, stdio: 'ignore' };
-  // On Windows luacheck is often a .bat file, which only a shell can start.
-  const result = name === 'git' ? spawnSync('git', ['--version'], options) : spawnSync('luacheck --version', { ...options, shell: true });
-  return !result.error && result.status === 0;
-}
-
 function isInside(dir, parent) {
   const rel = path.relative(path.resolve(parent), path.resolve(dir));
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
@@ -313,7 +305,10 @@ function planSetup(ctx, args) {
   const plan = {
     config, gameDir, build, settings, problems: [],
     how: args.game_dir ? 'as given' : config.games[gameDir] && wasSetUp ? 'set up before' : 'found automatically',
-    interfaceVersion: build.interface || DEFAULT_INTERFACE,
+    // What the launcher recorded for the client. When that cannot be read, a bridge that is
+    // installed keeps the number it has, and no TOC is changed on a guess.
+    interfaceVersion: build.interface || (before.installed && before.interface) || DEFAULT_INTERFACE,
+    clientKnown: Boolean(build.interface),
     ring: args.ring_size ?? settings.ring ?? (before.installed && before.ring >= MIN_RING ? before.ring : DEFAULT_RING),
     budgetMB: args.log_budget_mb ?? settings.logBudgetMB ?? 200,
     installId: hex8(settings.installId) ?? hex8(before.install) ?? crypto.randomBytes(4).toString('hex'),
@@ -341,6 +336,9 @@ function planSetup(ctx, args) {
     if (workspace && workspace.root !== root) workspace = null; // a workspace above it does not count
     plan.workspace = workspace;
     let addon = workspace?.addon;
+    if (workspace && !fs.existsSync(workspace.toc)) {
+      plan.problems.push(`The workspace has no ${workspace.addon}\\${workspace.addon}.toc, so there is nothing to link into the game. Bring the file back (git can) and run setup again.`);
+    }
     if (!workspace) {
       if (!args.addon_name) {
         plan.problems.push('addon_name is needed to create a new workspace: the name of the addon folder, such as "MyUI".');
@@ -373,11 +371,16 @@ function planSetup(ctx, args) {
 /** What the bridge's interface number would become, when the game has been patched; else null. */
 function interfaceChange(plan) {
   const { before, interfaceVersion } = plan;
-  return before.installed && before.interface && before.interface !== interfaceVersion ? { from: before.interface, to: interfaceVersion } : null;
+  return plan.clientKnown && before.installed && before.interface && before.interface !== interfaceVersion ? { from: before.interface, to: interfaceVersion } : null;
 }
 
-const GIT_HINT = 'git has no name and email set on this computer, so the workspace uses a placeholder for its own commits. '
-  + 'It matters only if the addon is published; "git config --global user.name" and "user.email" set real ones.';
+/** Brings the TOC's interface number up to the client's, when the client's is known. */
+function syncClientInterface(plan, workspace, options) {
+  return plan.clientKnown ? syncInterface(workspace, plan.interfaceVersion, options) : { changed: false, before: [] };
+}
+
+const GIT_HINT = 'git has no name and email set on this computer, so this checkpoint carries a placeholder author. It matters only if the addon is published. '
+  + 'Once "git config --global user.name" and "user.email" are set, later checkpoints use them.';
 
 function describePlan(plan, ctx) {
   const stuck = plan.problems.length > 0;
@@ -409,9 +412,10 @@ function describePlan(plan, ctx) {
       const runtime = upgradeRuntime(ctx.templateDir, ctx.historyDir, workspace, plan.interfaceVersion, { dryRun: true });
       if (runtime.status === 'updated') changes.push(`Runtime.lua ${would} be updated from version ${runtime.from} to ${runtime.version}`);
       if (runtime.status === 'modified') changes.push(`Runtime.lua has been changed by hand and would be left alone (it is version ${runtime.version}; this plugin ships ${runtime.latest})`);
-      const toc = syncInterface(workspace, plan.interfaceVersion, { dryRun: true });
+      const toc = fs.existsSync(workspace.toc) ? syncClientInterface(plan, workspace, { dryRun: true }) : { changed: false };
       if (toc.changed) changes.push(`${workspace.addon}.toc ${would} be marked for interface ${plan.interfaceVersion}${toc.before.length ? ` instead of ${toc.before.join(', ')}` : ''}`);
-      if (repo.git && (!repo.repo || repo.commits === 0)) changes.push(`the folder ${would} become a git repository with a first commit, so that checkpoints and undo work`);
+      if (repo.outer) changes.push(`it is part of your own git repository at ${repo.outer}, so no checkpoints would be made here`);
+      else if (repo.git && (!repo.repo || repo.commits === 0)) changes.push(`the folder ${would} become a git repository with a first commit, so that checkpoints and undo work`);
       out.push(`Workspace: ${plan.root} exists, with the addon "${workspace.addon}". ${changes.length ? `In it: ${changes.join('; ')}. Nothing else in it is touched.` : 'Nothing in it needs changing.'}`);
     } else if (plan.addon) {
       out.push(`Workspace: ${would} be created at ${plan.root}, with the addon "${plan.addon}"`
@@ -422,8 +426,8 @@ function describePlan(plan, ctx) {
     out.push('Workspace: none asked for. Pass workspace_dir and addon_name to create one and link it into the game.');
   }
   out.push(`Settings: the helper keeps a few small files of its own in ${ctx.home}.`);
-  out.push(`On this computer: Node.js ${process.versions.node}; git ${hasProgram('git') ? 'is installed' : 'is not installed (recommended: without it there are no checkpoints and no undo)'}; `
-    + `luacheck ${hasProgram('luacheck') ? 'is installed' : 'is not installed (optional: it catches Lua mistakes before the game sees them)'}.`);
+  out.push(`On this computer: Node.js ${process.versions.node}; git ${hasGit() ? 'is installed' : 'is not installed (recommended: without it there are no checkpoints and no undo)'}; `
+    + `luacheck ${findProgram('luacheck') ? 'is installed' : 'is not installed (optional: it catches Lua mistakes before the game sees them)'}.`);
   if (!stuck) out.push('', 'Nothing stands in the way. Call wow_setup again without plan to do it.');
   return out.join('\n');
 }
@@ -466,18 +470,19 @@ async function wowSetup(ctx, args) {
       const made = scaffold(ctx.templateDir, root, {
         addon: args.addon_name, title: args.addon_title, interfaceVersion, slash: args.addon_slash,
       });
-      const git = gitInit(root, { name: made.addon });
+      const repo = gitInit(root, { name: made.addon, fresh: true });
       workspace = findWorkspace(root);
-      out.push(`Workspace: created at ${root} with the addon "${made.addon}" (${git.git}).`);
-      if (git.placeholder) out.push(GIT_HINT);
+      out.push(`Workspace: created at ${root} with the addon "${made.addon}" (${repo.git}${repo.detail ? '; wow_checkpoint shows what git said' : ''}).`);
+      if (repo.ok && repo.placeholder) out.push(GIT_HINT);
+      if (repo.ok && repo.outer) out.push(`The folder lies inside another git repository (${repo.outer}). The workspace is a repository of its own: add the folder to that one's .gitignore, so the two stay apart.`);
     } else {
       out.push(`Workspace: ${root} already exists, with the addon "${workspace.addon}".`);
       // A workspace made before git was installed becomes a repository now.
       const repo = repoState(root);
       if (repo.git && (!repo.repo || repo.commits === 0)) {
-        const git = gitInit(root, { name: workspace.addon, message: 'Start keeping checkpoints with wow-copilot' });
-        out.push(`Checkpoints: ${git.git}.`);
-        if (git.placeholder) out.push(GIT_HINT);
+        const made = gitInit(root, { name: workspace.addon, message: 'Start keeping checkpoints with wow-copilot' });
+        out.push(`Checkpoints: ${made.git}${made.detail ? '; wow_checkpoint shows what git said' : ''}.`);
+        if (made.ok && made.placeholder) out.push(GIT_HINT);
       }
       // What setup changes in the workspace is saved as a checkpoint of its own, unless the
       // files held changes of the player's: those are not swept into a commit they did not ask for.
@@ -492,7 +497,7 @@ async function wowSetup(ctx, args) {
         out.push(`Runtime.lua: left alone, because it has been changed by hand. It is version ${runtime.version}; this plugin ships ${runtime.latest}. `
           + 'Live apply works best with the current version: compare it with templates/workspace in the plugin.');
       }
-      const toc = syncInterface(workspace, interfaceVersion);
+      const toc = syncClientInterface(plan, workspace);
       if (toc.changed) {
         changed.push(`interface ${interfaceVersion}`);
         out.push(`${workspace.addon}.toc: now made for interface ${interfaceVersion}${toc.before.length ? ` (it said ${toc.before.join(', ')})` : ''}, `
@@ -629,6 +634,7 @@ async function wowDoctor(ctx, args) {
       }
       const repo = repoState(workspace.root);
       if (!repo.git) add(true, 'Checkpoints', 'git is not installed, so wow_checkpoint and wow_undo do not work (recommended; "winget install Git.Git" on Windows)');
+      else if (repo.outer) add(true, 'Checkpoints', `the workspace is part of your own git repository at ${repo.outer}, which is left to you: wow_checkpoint and wow_undo are off here`);
       else if (!repo.repo || repo.commits === 0) {
         add(false, 'Checkpoints', repo.repo ? 'the workspace is a git repository without a first commit, so there is nothing to undo to' : 'the workspace is not a git repository, so there is no undo',
           'Run wow_setup with this workspace_dir, or save a first wow_checkpoint: either makes it one.');
@@ -961,12 +967,15 @@ export function notices(ctx, workspace) {
   const shipped = shippedBridgeVersion(ctx.bridgeSource);
   const bridge = bridgeAtAGlance(gameDir);
   const build = readBuildInfo(gameDir);
+  // These come from files in the game folder, and the sentence is handed to Claude as the
+  // helper's own: only what looks like a version number is repeated.
+  const number = (value, shape) => (shape.test(String(value)) ? String(value) : 'another version');
   const fixes = [];
   if (!bridge.installed) fixes.push('the bridge addon is not in the game\'s AddOns folder');
   else {
-    if (bridge.version !== shipped) fixes.push(`the bridge in the game folder is version ${bridge.version} and this plugin ships ${shipped}`);
+    if (bridge.version !== shipped) fixes.push(`the bridge in the game folder is version ${number(bridge.version, /^\d+(\.\d+){1,3}$/)} and this plugin ships ${shipped}`);
     if (build.interface && bridge.interface !== build.interface) {
-      fixes.push(`the game was patched to ${build.version} and the bridge is still marked for interface ${bridge.interface}, so the game lists it as out of date and may not load it`);
+      fixes.push(`the game was patched to ${number(build.version, /^\d+(\.\d+){2,3}$/)} and the bridge is still marked for interface ${bridge.interface}, so the game lists it as out of date and may not load it`);
     }
   }
   let toc = '';
@@ -1717,34 +1726,42 @@ async function wowSavedvars(ctx, args) {
 // ---------------------------------------------------------------------------
 // Checkpoints: git is the undo button
 
-function git(root, ...args) {
-  const done = spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
-  if (done.error) throw new ToolError('git is not installed, so checkpoints are not available.');
-  return { ok: done.status === 0, out: (done.stdout || '').trim(), err: (done.stderr || '').trim() };
+const NO_GIT = 'git is not installed, so there are no checkpoints and no undo. Once it is installed ("winget install Git.Git" on Windows), this works without anything else to do.';
+
+/** An error that carries what git said, which is passed on as outside text. */
+function gitRefused(what, said) {
+  const error = new ToolError(what);
+  error.detail = String(said || '').slice(0, 1500);
+  return error;
 }
 
-const NO_GIT = 'git is not installed, so there are no checkpoints and no undo. Once it is installed ("winget install Git.Git" on Windows), this works without anything else to do.';
+/** Why there are no checkpoints in a workspace that is part of the player's own repository. */
+function leftToPlayer(outer) {
+  return `This workspace is part of your own git repository at ${outer}. wow-copilot leaves that repository to you: it makes no checkpoints and undoes nothing here. `
+    + 'Commit there yourself, or keep the workspace in a folder that repository ignores, and it gets a repository of its own.';
+}
 
 async function wowCheckpoint(ctx, args) {
   const workspace = ctx.workspace(args.workspace_dir);
   if (!workspace) throw new ToolError('No workspace found.');
   if (typeof args.message !== 'string' || args.message.trim() === '') throw new ToolError('message is required: one line saying what the player accepted.');
-  const notes = [];
+  const message = args.message.trim();
   const repo = repoState(workspace.root);
   if (!repo.git) throw new ToolError(NO_GIT);
+  if (repo.outer) throw new ToolError(leftToPlayer(repo.outer));
   if (!repo.repo || repo.commits === 0) {
     // A workspace made before git was installed: the first checkpoint makes it a repository.
-    const made = gitInit(workspace.root, { name: workspace.addon, message: args.message.trim() });
-    if (!made.ok) throw new ToolError(`The checkpoint could not be saved: ${made.git}.`);
-    return [`Saved checkpoint ${git(workspace.root, 'log', '-1', '--format=%h').out}: ${args.message.trim()}`,
+    const made = gitInit(workspace.root, { name: workspace.addon, message });
+    if (!made.ok) throw gitRefused(`The checkpoint could not be saved: ${made.git}.`, made.detail);
+    return [`Saved checkpoint ${git(workspace.root, 'log', '-1', '--format=%h').out}: ${message}`,
       'It is the first one: the workspace is a git repository from here on.', ...(made.placeholder ? [GIT_HINT] : [])].join('\n');
   }
-  if (ensureIdentity(workspace.root, workspace.addon)) notes.push(GIT_HINT);
   if (git(workspace.root, 'status', '--porcelain').out === '') return 'Nothing to save: the workspace has no changes since the last checkpoint.';
+  const identity = identityArgs(workspace.root, workspace.addon);
   git(workspace.root, 'add', '-A');
-  const commit = git(workspace.root, 'commit', '-q', '-m', args.message.trim());
-  if (!commit.ok) return `The checkpoint could not be saved: ${commit.err || commit.out}`;
-  return [`Saved checkpoint ${git(workspace.root, 'log', '-1', '--format=%h').out}: ${args.message.trim()}`, ...notes].join('\n');
+  const commit = git(workspace.root, ...identity, 'commit', '-q', '-m', message);
+  if (!commit.ok) throw gitRefused('The checkpoint could not be saved: git refused the commit.', commit.err || commit.out);
+  return [`Saved checkpoint ${git(workspace.root, 'log', '-1', '--format=%h').out}: ${message}`, ...(identity.length ? [GIT_HINT] : [])].join('\n');
 }
 
 async function wowUndo(ctx, args) {
@@ -1752,22 +1769,26 @@ async function wowUndo(ctx, args) {
   if (!workspace) throw new ToolError('No workspace found.');
   const repo = repoState(workspace.root);
   if (!repo.git) throw new ToolError(NO_GIT);
+  if (repo.outer) throw new ToolError(leftToPlayer(repo.outer));
   if (!repo.repo || repo.commits === 0) return 'Nothing to undo: no checkpoint has been saved in this workspace yet. wow_checkpoint saves the first one.';
-  ensureIdentity(workspace.root, workspace.addon);
+  const identity = identityArgs(workspace.root, workspace.addon);
   let what;
   if (git(workspace.root, 'status', '--porcelain').out !== '') {
-    const stash = git(workspace.root, 'stash', 'push', '-u', '-m', `wow-copilot undo ${new Date().toISOString()}`);
-    if (!stash.ok) return `Could not set the changes aside: ${stash.err || stash.out}`;
+    const stash = git(workspace.root, ...identity, 'stash', 'push', '-u', '-m', `wow-copilot undo ${new Date().toISOString()}`);
+    if (!stash.ok) throw gitRefused('Could not set the changes aside: git refused.', stash.err || stash.out);
     what = 'Set aside the changes made since the last checkpoint. They are not lost: "git stash pop" in the workspace brings them back.';
   } else {
-    if (Number(git(workspace.root, 'rev-list', '--count', 'HEAD').out) <= 1) return 'Nothing to undo: the workspace has only its first commit.';
+    if (repo.commits <= 1) return 'Nothing to undo: the workspace has only its first commit.';
     const last = git(workspace.root, 'log', '-1', '--format=%h %s').out;
-    const revert = git(workspace.root, 'revert', '--no-edit', 'HEAD');
+    const revert = git(workspace.root, ...identity, 'revert', '--no-edit', 'HEAD');
     if (!revert.ok) {
       git(workspace.root, 'revert', '--abort');
-      return `Could not undo checkpoint ${last}: ${revert.err || revert.out}`;
+      throw gitRefused(`Could not undo checkpoint ${last.split(' ')[0]}: git refused.`, revert.err || revert.out);
     }
-    what = `Undid checkpoint ${last}. The undo is itself a checkpoint, so it can be undone too.`;
+    what = `Undid checkpoint ${last.split(' ')[0]}. The undo is itself a checkpoint, so it can be undone too.`;
+    // The subject of a commit is text someone wrote: it is shown, but as outside text.
+    const applied = await wowApply(ctx, { workspace_dir: args.workspace_dir });
+    return `${what}\n${applied}${applied.includes(FROM_GAME) ? '' : `\n${FROM_GAME}`}\nThe checkpoint that was undone: ${last}`;
   }
   return `${what}\n${await wowApply(ctx, { workspace_dir: args.workspace_dir })}`;
 }
@@ -2044,9 +2065,11 @@ for (const tool of TOOLS) {
  * that has not been checked yet: once, right after the tool that made contact. Returns a
  * paragraph about it in the helper's own words, or null when there is nothing new.
  */
-async function selftestIfNew(ctx) {
+async function selftestIfNew(ctx, since) {
   const link = ctx.activeLink;
   if (!link || !link.release) return null;
+  // Only after a tool call in which the game answered: a link that is down would make this wait as well.
+  if (!(link.lastReplyAt >= since)) return null;
   const known = link.known;
   if (!known || known.protocol !== PROTOCOL || !link.hello) return null;
   const bridge = String(link.hello.bridge);
@@ -2085,15 +2108,24 @@ function addOwnWords(text, note) {
 }
 
 /** Runs one tool. Never throws: a failure comes back as text with isError set. */
-export async function callTool(ctx, name, args) {
+export function callTool(ctx, name, args) {
+  // One at a time. A client may send several calls at once, and each call keeps to one
+  // workspace and one game folder from start to finish.
+  const run = (ctx.queue ?? Promise.resolve()).then(() => runTool(ctx, name, args));
+  ctx.queue = run;
+  return run;
+}
+
+async function runTool(ctx, name, args) {
   const tool = TOOLS.find((t) => t.name === name);
   if (!tool) return { text: `Unknown tool: ${name}`, isError: true };
   ctx.focus = undefined;
+  const started = Date.now();
   try {
     const result = await tool.handler(ctx, args && typeof args === 'object' ? args : {});
     // Most tools answer with text; a screenshot adds pictures.
     let text = typeof result === 'string' ? result : result.text;
-    const note = await selftestIfNew(ctx).catch(() => null);
+    const note = await selftestIfNew(ctx, started).catch(() => null);
     if (note) text = addOwnWords(text, note);
     return { text: sealOutsideText(text), images: typeof result === 'string' ? [] : result.images || [], isError: false };
   } catch (error) {

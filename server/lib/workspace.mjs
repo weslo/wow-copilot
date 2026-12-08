@@ -1,11 +1,11 @@
 // The user's workspace: a repository of their own that holds the addon they build.
 // The helper creates it from templates/workspace, keeps the addon's module list in its TOC
 // in step with the modules folder, and can run luacheck on it when luacheck is installed.
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { checkAddonName } from './addons.mjs';
+import { git, hasGit, luacheck } from './programs.mjs';
 
 export const WORKSPACE_FILE = 'wow-copilot.json';
 const BEGIN = '# wow-copilot:modules:begin';
@@ -89,65 +89,76 @@ export function scaffold(templateDir, root, { addon, title, interfaceVersion, sl
   return { root, addon, addonDir: path.join(root, addon), files: written };
 }
 
-const runGit = (root, ...args) => spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 60000 });
-
-/** Where the workspace stands with git: { git (installed), repo, commits }. */
+/**
+ * Where the workspace stands with git: { git (installed), repo (it has a repository of its
+ * own), commits, outer }. `outer` is the top of another repository that the folder is part
+ * of: a workspace that someone keeps inside their own repository, without ignoring it there.
+ */
 export function repoState(root) {
-  const version = runGit(root, '--version');
-  if (version.error || version.status !== 0) return { git: false, repo: false, commits: 0 };
-  if (!fs.existsSync(path.join(root, '.git'))) return { git: true, repo: false, commits: 0 };
-  const count = runGit(root, 'rev-list', '--count', 'HEAD');
-  return { git: true, repo: true, commits: count.status === 0 ? Number(count.stdout.trim()) || 0 : 0 };
+  const none = { git: false, repo: false, commits: 0, outer: null };
+  if (!hasGit()) return none;
+  // A folder that is not there yet (a workspace about to be made) has no repository.
+  if (!fs.existsSync(root)) return { ...none, git: true };
+  if (fs.existsSync(path.join(root, '.git'))) {
+    const count = git(root, 'rev-list', '--count', 'HEAD');
+    return { git: true, repo: true, commits: count.ok ? Number(count.out) || 0 : 0, outer: null };
+  }
+  const top = git(root, 'rev-parse', '--show-toplevel');
+  const ignored = top.ok && top.out !== '' && git(root, 'check-ignore', '-q', '.').ok;
+  return { ...none, git: true, outer: top.ok && top.out !== '' && !ignored ? path.resolve(top.out) : null };
 }
 
 /**
  * git refuses to commit until it knows a name and an email address. Someone who installed
  * git only because this tool recommends it has set neither, and would be left without undo.
- * So when the computer has none, the workspace gets a placeholder of its own, in its own
- * git settings and nowhere else. Returns true when it wrote one.
+ * So a commit the helper makes carries a placeholder while the computer has none. It is
+ * passed to that one command and written nowhere: once the player sets a name and an email
+ * of their own, the next commit uses them. Returns the extra arguments, empty when none are needed.
  */
-export function ensureIdentity(root, name) {
-  const has = (key) => {
-    const found = runGit(root, 'config', key);
-    return found.status === 0 && found.stdout.trim() !== '';
-  };
-  const lacks = { name: !has('user.name'), email: !has('user.email') };
-  if (lacks.name) runGit(root, 'config', 'user.name', name);
-  if (lacks.email) runGit(root, 'config', 'user.email', 'player@wow-copilot.invalid');
-  return lacks.name || lacks.email;
+export function identityArgs(root, name) {
+  const has = (key) => git(root, 'config', key).out !== '';
+  const args = [];
+  if (!has('user.name')) args.push('-c', `user.name=${name}`);
+  if (!has('user.email')) args.push('-c', 'user.email=player@wow-copilot.invalid');
+  return args;
 }
 
 /**
  * Makes the workspace a git repository with a first commit, when git is there. Also finishes
  * the job for a workspace that was created before git was installed, or whose first commit
- * failed. Returns { ok, git (what happened, for a sentence), placeholder (an identity was set) }.
+ * failed. A folder that is part of the player's own repository is left to that repository,
+ * unless it is a workspace that is only now being created (`fresh`).
+ * Returns { ok, git (what happened, for a sentence), placeholder, outer, detail (git's own words) }.
  */
-export function gitInit(root, { name = 'wow-copilot', message = 'Create the workspace with wow-copilot' } = {}) {
+export function gitInit(root, { name = 'wow-copilot', message = 'Create the workspace with wow-copilot', fresh = false } = {}) {
   const state = repoState(root);
   if (!state.git) return { ok: false, git: 'git is not installed, so the workspace is not a repository and there is no undo yet' };
   if (state.repo && state.commits > 0) return { ok: true, git: 'already a repository' };
-  if (!state.repo && runGit(root, 'init', '-q').status !== 0) return { ok: false, git: 'git could not create a repository there' };
-  const placeholder = ensureIdentity(root, name);
-  runGit(root, 'add', '-A');
-  const commit = runGit(root, 'commit', '-q', '-m', message);
-  if (commit.status !== 0) return { ok: false, placeholder, git: 'a repository was created, but git refused the first commit; wow_checkpoint says why' };
-  return { ok: true, placeholder, git: state.repo ? 'its first commit was made' : 'repository created with a first commit' };
+  if (state.outer && !fresh) {
+    return { ok: false, outer: state.outer, git: `it is part of your own git repository at ${state.outer}, which is left to you, so no checkpoints are made here` };
+  }
+  if (!state.repo && !git(root, 'init', '-q').ok) return { ok: false, git: 'git could not create a repository there' };
+  const identity = identityArgs(root, name);
+  git(root, 'add', '-A');
+  const commit = git(root, ...identity, 'commit', '-q', '-m', message);
+  const result = { placeholder: identity.length > 0, outer: state.outer };
+  if (!commit.ok) return { ...result, ok: false, detail: (commit.err || commit.out).slice(0, 1500), git: 'a repository was created, but git refused the first commit' };
+  return { ...result, ok: true, git: state.repo ? 'its first commit was made' : 'repository created with a first commit' };
 }
 
-/** Are these files of the workspace as git last saved them? False when there is no repository. */
+/** Are these files of the workspace as git last saved them? False when it has no repository of its own. */
 export function unchangedInGit(root, files) {
   const state = repoState(root);
   if (!state.repo || state.commits === 0) return false;
-  const status = runGit(root, 'status', '--porcelain', '--', ...files);
-  return status.status === 0 && status.stdout.trim() === '';
+  const status = git(root, 'status', '--porcelain', '--', ...files);
+  return status.ok && status.out === '';
 }
 
 /** Commits these files and nothing else. Returns the short id of the commit, or null. */
 export function commitFiles(root, files, message, name) {
-  ensureIdentity(root, name);
-  runGit(root, 'add', '--', ...files);
-  if (runGit(root, 'commit', '-q', '-m', message, '--', ...files).status !== 0) return null;
-  return runGit(root, 'log', '-1', '--format=%h').stdout.trim() || null;
+  git(root, 'add', '--', ...files);
+  if (!git(root, ...identityArgs(root, name), 'commit', '-q', '-m', message, '--', ...files).ok) return null;
+  return git(root, 'log', '-1', '--format=%h').out || null;
 }
 
 /** Finds the workspace that contains `start` (a folder with wow-copilot.json), or null. */
@@ -311,14 +322,9 @@ export function upgradeRuntime(templateDir, historyDir, workspace, interfaceVers
 
 /** Runs luacheck on the addon when it is installed. Returns null when it is not. */
 export function lint(workspace) {
-  if (process.env.WOW_COPILOT_NO_LUACHECK) return null;
-  // On Windows luacheck is often a .bat file, which only a shell can start. The command line
-  // is fixed text and runs inside the addon folder, so nothing from outside reaches the shell.
-  const options = { cwd: workspace.addonDir, encoding: 'utf8', windowsHide: true, timeout: 30000 };
-  const result = process.platform === 'win32'
-    ? spawnSync('luacheck . --formatter plain --codes --no-color', { ...options, shell: true })
-    : spawnSync('luacheck', ['.', '--formatter', 'plain', '--codes', '--no-color'], options);
-  if (result.error || (result.status !== 0 && !result.stdout)) return null;
+  // Run inside the addon folder, where luacheck finds the workspace's .luacheckrc.
+  const result = luacheck(['.', '--formatter', 'plain', '--codes', '--no-color'], workspace.addonDir);
+  if (!result || (result.status !== 0 && !result.stdout)) return null;
   const errors = [];
   const warnings = [];
   for (const line of result.stdout.split(/\r?\n/)) {

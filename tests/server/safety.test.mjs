@@ -12,6 +12,7 @@ import * as addons from '../../server/lib/addons.mjs';
 import { saveConfig } from '../../server/lib/home.mjs';
 import * as installed from '../../server/lib/installed.mjs';
 import { DEFAULT_TIMING, Link, LinkError } from '../../server/lib/link.mjs';
+import * as programs from '../../server/lib/programs.mjs';
 import { blockedNames, checkSideEffects } from '../../server/lib/sidefx.mjs';
 import * as source from '../../server/lib/source.mjs';
 import { Context, TOOLS, callTool } from '../../server/lib/tools.mjs';
@@ -426,14 +427,36 @@ test('4. nothing in the tool can press keys, click, capture the screen or touch 
     assert.ok(!forbidden.test(text), `${path.relative(ROOT, file)} names ${forbidden.exec(text)?.[0]}`);
     if (/from 'node:child_process'/.test(text)) {
       launchers.push(path.relative(ROOT, file).replace(/\\/g, '/'));
-      // The only programs ever started: git, luacheck, and reg to find the game folder.
-      for (const call of text.matchAll(/(?:spawnSync|execFileSync|spawn|execSync|exec)\(\s*(['"`])([A-Za-z]+)/g)) {
-        assert.ok(['git', 'luacheck', 'reg'].includes(call[2]), `${path.relative(ROOT, file)} starts ${call[2]}`);
-      }
+      // The only programs ever started: git by name, and luacheck and reg by a full path
+      // worked out in the code. Each call is one of these few forms and no other.
+      // (Not ".exec(", which is how a regular expression is run.)
+      const calls = [...text.matchAll(/(?<![.\w])(?:spawnSync|execFileSync|spawn|execSync|exec|execFile|fork)\(\s*([^\n]{0,24})/g)].map((call) => call[1]);
+      assert.ok(calls.length > 0, `${path.relative(ROOT, file)} imports child_process and starts nothing`);
+      const allowed = ["'git',", 'program,', '`"${program}" ', 'REG,'];
+      for (const first of calls) assert.ok(allowed.some((form) => first.startsWith(form)), `${path.relative(ROOT, file)} starts ${first}`);
+      // And never from the project folder, where Windows would look for the program first:
+      // git and reg start from Node's own folder; luacheck runs by full path.
+      for (const call of text.matchAll(/\b(?:spawnSync|execFileSync)\((?:'git'|REG),[^\n]*/g)) assert.match(call[0], /cwd: SAFE_CWD/, call[0]);
     }
     assert.ok(!/require\(|from '(?!node:|\.)/.test(text) || !/\.mjs$/.test(file), `${path.relative(ROOT, file)} imports something that is not Node's own or the helper's`);
   }
-  assert.deepEqual(launchers.sort(), ['hooks/lint.mjs', 'server/lib/game.mjs', 'server/lib/source.mjs', 'server/lib/tools.mjs', 'server/lib/workspace.mjs']);
+  assert.deepEqual(launchers.sort(), ['server/lib/game.mjs', 'server/lib/programs.mjs', 'server/lib/source.mjs']);
+  // A program in the current folder, or in a PATH entry that is not a full path, is never the one found.
+  const here = temp('wcp-path-');
+  const planted = path.join(here, process.platform === 'win32' ? 'wcpfakeprogram.exe' : 'wcpfakeprogram');
+  fs.writeFileSync(planted, '');
+  if (process.platform !== 'win32') fs.chmodSync(planted, 0o755);
+  const before = [process.cwd(), process.env.PATH];
+  try {
+    process.chdir(here);
+    process.env.PATH = ['.', '', before[1]].join(path.delimiter);
+    assert.equal(programs.findProgram('wcpfakeprogram'), null);
+    process.env.PATH = [here, before[1]].join(path.delimiter);
+    assert.equal(programs.findProgram('wcpfakeprogram'), planted);
+  } finally {
+    process.chdir(before[0]);
+    process.env.PATH = before[1];
+  }
   // git is never started from inside the downloaded source, where Windows would look for it first.
   const sourceCode = fs.readFileSync(path.join(ROOT, 'server', 'lib', 'source.mjs'), 'utf8');
   for (const call of sourceCode.matchAll(/spawnSync\('git', [^\n]*/g)) assert.match(call[0], /\['-C', cwd, \.\.\.args\], \{ cwd: SAFE_CWD,/);

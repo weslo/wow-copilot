@@ -414,22 +414,33 @@ test('undo works for someone who has only just installed git, and for a workspac
   const forever = fakeGame();
   const home = temp('wcp-home-');
   const ctx = context(home);
-  const hint = /git has no name and email set on this computer, so the workspace uses a placeholder for its own commits\./;
+  const hint = /git has no name and email set on this computer, so this checkpoint carries a placeholder author\./;
 
   // git straight from its installer: no name, no email. A commit would be refused.
-  const empty = path.join(temp('wcp-git-'), 'gitconfig');
-  fs.writeFileSync(empty, '');
-  await withEnv({ GIT_CONFIG_GLOBAL: empty, GIT_CONFIG_NOSYSTEM: '1' }, async () => {
+  const settings = path.join(temp('wcp-git-'), 'gitconfig');
+  fs.writeFileSync(settings, '');
+  await withEnv({ GIT_CONFIG_GLOBAL: settings, GIT_CONFIG_NOSYSTEM: '1' }, async () => {
     const root = path.join(temp('wcp-ws-'), 'fresh');
+    const plan = await callTool(ctx, 'wow_setup', { plan: true, game_dir: forever, workspace_dir: root, addon_name: 'FreshUI', ring_size: 50 });
+    assert.match(plan.text, /with the addon "FreshUI" and a git repository with a first commit\./, 'a folder that is not there yet does not make git look missing');
     const made = await callTool(ctx, 'wow_setup', { game_dir: forever, workspace_dir: root, addon_name: 'FreshUI', ring_size: 50 });
     assert.match(made.text, /Workspace: created at .* \(repository created with a first commit\)\./);
     assert.match(made.text, hint);
     assert.equal(gitIn(root, 'log', '-1', '--format=%an <%ae>'), 'FreshUI <player@wow-copilot.invalid>');
-    assert.equal(gitIn(root, 'config', '--local', 'user.name'), 'FreshUI', 'the placeholder is the workspace\'s own setting');
-    fs.writeFileSync(path.join(root, 'FreshUI', 'modules', 'Clock.lua'), '-- a clock\n');
+    assert.equal(gitIn(root, 'config', '--local', 'user.name'), '', 'the placeholder is written nowhere');
+    const clock = path.join(root, 'FreshUI', 'modules', 'Clock.lua');
+    fs.writeFileSync(clock, '-- a clock\n');
     const saved = await callTool(context(home, root), 'wow_checkpoint', { message: 'Add a clock' });
-    assert.match(saved.text, /^Saved checkpoint [0-9a-f]{7,}: Add a clock$/);
+    assert.match(saved.text, /^Saved checkpoint [0-9a-f]{7,}: Add a clock\n/);
+    assert.match(saved.text, hint);
     assert.match((await callTool(context(home, root), 'wow_doctor', {})).text, /ok {4}Checkpoints: 2 saved in the workspace's git repository/);
+    // The player sets a name of their own, as the hint says. The next checkpoint carries it.
+    fs.writeFileSync(settings, '[user]\n\tname = A Player\n\temail = player@example.invalid\n');
+    fs.writeFileSync(clock, '-- a better clock\n');
+    const later = await callTool(context(home, root), 'wow_checkpoint', { message: 'Improve the clock' });
+    assert.match(later.text, /^Saved checkpoint [0-9a-f]{7,}: Improve the clock$/);
+    assert.equal(gitIn(root, 'log', '-1', '--format=%an <%ae>'), 'A Player <player@example.invalid>');
+    fs.writeFileSync(settings, '');
 
     // A repository that never got its first commit, as an earlier version left it.
     const bare = path.join(temp('wcp-ws-'), 'bare');
@@ -437,6 +448,13 @@ test('undo works for someone who has only just installed git, and for a workspac
     spawnSync('git', ['init', '-q'], { cwd: bare });
     assert.match((await callTool(context(home, bare), 'wow_doctor', {})).text, /FAIL {2}Checkpoints: the workspace is a git repository without a first commit/);
     assert.match((await callTool(context(home, bare), 'wow_undo', {})).text, /^Nothing to undo: no checkpoint has been saved in this workspace yet\./);
+    // When git refuses that commit, its own words are passed on, as outside text.
+    fs.writeFileSync(settings, '[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = wcp-no-such-gpg\n');
+    const refused = await callTool(context(home, bare), 'wow_checkpoint', { message: 'Start' });
+    assert.equal(refused.isError, true);
+    assert.match(refused.text, /^The checkpoint could not be saved: a repository was created, but git refused the first commit\.\n\n<game-data id="[0-9a-f]{12}">/);
+    assert.match(refused.text, /wcp-no-such-gpg|gpg/);
+    fs.writeFileSync(settings, '');
     const first = await callTool(context(home, bare), 'wow_checkpoint', { message: 'Start' });
     assert.match(first.text, /^Saved checkpoint [0-9a-f]{7,}: Start\nIt is the first one: the workspace is a git repository from here on\.\n/);
     assert.match(first.text, hint);
@@ -444,7 +462,7 @@ test('undo works for someone who has only just installed git, and for a workspac
 
   // No git at all: the workspace is made, and everyone is told what that costs.
   const root = path.join(temp('wcp-ws-'), 'later');
-  await withEnv({ PATH: path.dirname(process.execPath), Path: path.dirname(process.execPath) }, async () => {
+  await withEnv({ WOW_COPILOT_NO_GIT: '1' }, async () => {
     const plan = await callTool(ctx, 'wow_setup', { plan: true, game_dir: forever, workspace_dir: root, addon_name: 'LaterUI', ring_size: 50 });
     assert.match(plan.text, /git is not installed, so it would not be a repository, and wow_checkpoint and wow_undo would not work until it is\./);
     assert.match(plan.text, /On this computer: .*git is not installed \(recommended: without it there are no checkpoints and no undo\)/);
@@ -475,6 +493,62 @@ test('undo works for someone who has only just installed git, and for a workspac
   assert.match(mixed.text, /These files held changes that were not saved yet, so the update is not a checkpoint of its own/);
   assert.equal(gitIn(root, 'rev-list', '--count', 'HEAD'), '1');
   assert.match(fs.readFileSync(tocFile, 'utf8'), /## Interface: 16002\n[\s\S]*## Notes: mine/);
+
+  // When the launcher's record of the client cannot be read, no number is changed on a guess.
+  fs.rmSync(info);
+  const blind = await callTool(ctx, 'wow_setup', { workspace_dir: root });
+  assert.equal(blind.isError, false, blind.text);
+  assert.ok(!/now made for interface|now marked for interface/.test(blind.text), blind.text);
+  assert.match(fs.readFileSync(tocFile, 'utf8'), /^## Interface: 16002$/m);
+  assert.equal(addons.installedBridge(forever).interface, 16002, 'the bridge keeps the number it had');
+});
+
+test('a workspace inside the player\'s own repository is left to that repository', { skip: !hasGit }, async () => {
+  const forever = fakeGame();
+  const home = temp('wcp-home-');
+  const mine = temp('wcp-mine-');
+  const commit = (...args) => spawnSync('git', ['-c', 'user.name=Me', '-c', 'user.email=me@example.invalid', ...args], { cwd: mine, encoding: 'utf8' });
+  commit('init', '-q');
+  fs.writeFileSync(path.join(mine, 'README.md'), 'my project\n');
+  // A workspace that is part of that repository, tracked there like any other folder.
+  const tracked = path.join(mine, 'ui');
+  workspace.scaffold(path.join(ROOT, 'templates', 'workspace'), tracked, { addon: 'InsideUI', interfaceVersion: 16001 });
+  commit('add', '-A');
+  commit('commit', '-q', '-m', 'My project, with its interface');
+  const ctx = context(home, tracked);
+  const plan = await callTool(ctx, 'wow_setup', { plan: true, game_dir: forever, workspace_dir: tracked, ring_size: 50 });
+  assert.match(plan.text, /it is part of your own git repository at .*, so no checkpoints would be made here/);
+  const made = await callTool(ctx, 'wow_setup', { game_dir: forever, workspace_dir: tracked, ring_size: 50 });
+  assert.match(made.text, /Checkpoints: it is part of your own git repository at .*, which is left to you, so no checkpoints are made here\./);
+  assert.ok(!fs.existsSync(path.join(tracked, '.git')), 'no repository is planted inside theirs');
+  fs.writeFileSync(path.join(tracked, 'InsideUI', 'modules', 'Clock.lua'), '-- a clock\n');
+  for (const tool of ['wow_checkpoint', 'wow_undo']) {
+    const refused = await callTool(ctx, tool, { message: 'Add a clock' });
+    assert.equal(refused.isError, true, tool);
+    assert.match(refused.text, /^This workspace is part of your own git repository at .*wow-copilot leaves that repository to you/, tool);
+  }
+  assert.equal(gitIn(mine, 'rev-list', '--count', 'HEAD'), '1', 'and nothing was committed to it');
+  assert.match((await callTool(ctx, 'wow_doctor', {})).text, /ok {4}Checkpoints: the workspace is part of your own git repository at .*wow_checkpoint and wow_undo are off here/);
+
+  // A folder that their repository ignores is not part of it: there the workspace keeps its own.
+  fs.writeFileSync(path.join(mine, '.gitignore'), '/ignored/\n');
+  const ignored = path.join(mine, 'ignored');
+  const own = await callTool(context(home), 'wow_setup', { game_dir: forever, workspace_dir: ignored, addon_name: 'OwnUI', ring_size: 50 });
+  assert.match(own.text, /Workspace: created at .* \(repository created with a first commit\)\./);
+  assert.ok(!/lies inside another git repository/.test(own.text));
+  // A new workspace in a folder they do not ignore still gets its own, and they are told to keep the two apart.
+  const loose = await callTool(context(home), 'wow_setup', { game_dir: forever, workspace_dir: path.join(mine, 'loose'), addon_name: 'LooseUI', ring_size: 50 });
+  assert.match(loose.text, /The folder lies inside another git repository \(.*\)\. The workspace is a repository of its own: add the folder to that one's \.gitignore/);
+  assert.equal(gitIn(mine, 'rev-list', '--count', 'HEAD'), '1');
+
+  // A workspace that lost its TOC: setup says so before it writes anything, anywhere.
+  const fresh = fakeGame();
+  fs.rmSync(path.join(ignored, 'OwnUI', 'OwnUI.toc'));
+  const broken = await callTool(context(temp('wcp-home-')), 'wow_setup', { plan: true, game_dir: fresh, workspace_dir: ignored, ring_size: 50 });
+  assert.match(broken.text, /^Setup cannot run as asked\. Nothing has been written\. In the way:\n {2}- The workspace has no OwnUI\\OwnUI\.toc/);
+  const stopped = await callTool(context(temp('wcp-home-')), 'wow_setup', { game_dir: fresh, workspace_dir: ignored, ring_size: 50 });
+  assert.equal(stopped.isError, true);
+  assert.deepEqual(fs.readdirSync(addonsDir(fresh)), [], 'the bridge was not installed first');
 });
 
 test('a bridge that has never been loaded gets a first-time hint, not advice that cannot work yet', async () => {

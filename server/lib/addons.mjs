@@ -175,6 +175,27 @@ export function installedBridge(gameDir) {
   };
 }
 
+/**
+ * The installed bridge's version and interface number, from two small files. Unlike
+ * installedBridge it does not count the slots, so it is cheap enough to ask at every start.
+ */
+export function bridgeAtAGlance(gameDir) {
+  const dir = path.join(gamePaths(gameDir).addons, BRIDGE);
+  try {
+    if (fs.lstatSync(dir).isSymbolicLink()) return { installed: false };
+    const toc = fs.readFileSync(path.join(dir, `${BRIDGE}.toc`), 'utf8');
+    if (!toc.split(/\r?\n/).some((line) => line.startsWith(MARK))) return { installed: false };
+    const core = fs.readFileSync(path.join(dir, 'Core.lua'), 'utf8');
+    return {
+      installed: true,
+      version: /B\.version\s*=\s*"([^"]+)"/.exec(core)?.[1] ?? null,
+      interface: Number(/^## Interface:\s*(\d+)/m.exec(toc)?.[1] ?? 0) || null,
+    };
+  } catch {
+    return { installed: false };
+  }
+}
+
 /** The ring size setup wrote into the bridge's Config.lua, or 0. One small file, so it is cheap to ask often. */
 export function configuredRing(gameDir) {
   try {

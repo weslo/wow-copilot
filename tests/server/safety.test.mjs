@@ -481,16 +481,50 @@ test('5. an answer that was in the log before the question is not taken for the 
 
 test('5. a bridge that speaks another protocol version is named, not guessed at', async () => {
   const t = setUp();
-  fs.writeFileSync(t.log, frame('aaaa1111', 1, { v: 2, t: 'hello', c: 0, a: 0, d: { ring: 50 } }));
+  fs.writeFileSync(t.log, frame('aaaa1111', 1, { v: 2, t: 'hello', c: 3, a: 0, d: { ring: 50, bridge: '0.9.0' } }));
   const link = new Link({ gameDir: t.game, home: t.home, scale: SCALE });
+  const slot = (n) => fs.readFileSync(slotFile(t.addonsDir, n), 'utf8');
   try {
-    await assert.rejects(link.connect({ timeoutMs: 200 }), (error) => codeOf('protocol')(error) && /speaks version 2 .* wow_setup/.test(error.message));
-    // Once a bridge of the right version reports in, the old line no longer matters.
+    // Its hello is read, so the helper knows which bridge is there and where its ring stands.
+    const known = await link.connect({ timeoutMs: 200 });
+    assert.deepEqual([known.session, known.protocol, known.bridge, known.cursor], ['aaaa1111', 2, '0.9.0', 3]);
+    // Nothing is sent to it, and nothing else it says is read: not even an answer that fits.
+    fs.appendFileSync(t.log, frame('aaaa1111', 2, { v: 2, t: 'reply', c: 3, a: 1, d: { id: 1, ok: true, pong: true } }));
+    await assert.rejects(link.request({ kind: 'ping' }, { timeoutMs: 300 }),
+      (error) => codeOf('protocol')(error) && error.running === '0.9.0' && /version 0\.9\.0, which speaks version 2 of the protocol, and this helper speaks version 1/.test(error.message));
+    assert.equal(slot(4), addons.emptySlotLua(4), 'no command was written for a bridge that would not understand it');
+    // The one exception: any version shows its reload button when asked in this one shape.
+    const asked = await link.request({ kind: 'reload', reason: 'Load the new bridge' }, { timeoutMs: 300 });
+    assert.deepEqual([asked.shown, asked.otherProtocol], [null, 2]);
+    assert.match(slot(4), /WowCopilot_Receive\(4, \{ \["v"\] = 1, \["s"\] = "aaaa1111", \["reload"\] = \{ \["id"\] = \d+, \["reason"\] = "Load the new bridge" \} \}\)/);
+    assert.equal(slot(3), addons.emptySlotLua(3));
+    // A line of another version that is not a hello says only that such a bridge exists.
+    fs.writeFileSync(t.log, frame('cccc3333', 1, { v: 2, t: 'note', c: 0, a: 0, d: {} }));
+    const blind = new Link({ gameDir: t.game, home: temp('wcp-home-'), scale: SCALE });
+    try {
+      await assert.rejects(blind.connect({ timeoutMs: 200 }), (error) => codeOf('protocol')(error) && /The bridge in the game speaks version 2/.test(error.message));
+    } finally {
+      blind.close();
+    }
+    // Once a bridge of the right version reports in, the old lines no longer matter.
     fs.appendFileSync(t.log, hello('bbbb2222'));
     assert.equal((await link.connect({ timeoutMs: 500 })).session, 'bbbb2222');
+    assert.equal(link.known.protocol, 1);
   } finally {
     link.close();
   }
+
+  // The tools say what to do about it: the plugin was updated, so setup, then a reload.
+  const u = setUp();
+  fs.writeFileSync(u.log, frame('dddd4444', 1, { v: 2, t: 'hello', c: 0, a: 0, d: { ring: 50, bridge: '0.9.0' } }));
+  const status = await callTool(u.ctx, 'wow_status', { wait_seconds: 1 });
+  assert.match(status.text, /Game: answering, but not usable yet\. .*Bridge \d+\.\d+\.\d+ is installed, and the game loads it at its next reload: call wow_reload\./);
+  const core = path.join(u.addonsDir, 'WowCopilot', 'Core.lua');
+  fs.writeFileSync(core, fs.readFileSync(core, 'utf8').replace(/B\.version = "[^"]+"/, 'B.version = "0.9.0"'));
+  const older = await callTool(u.ctx, 'wow_eval', { code: 'return 1' });
+  assert.equal(older.isError, true);
+  assert.match(older.text, /Run wow_setup: it installs bridge \d+\.\d+\.\d+ in place of 0\.9\.0\. Then call wow_reload, so that the game loads it\./);
+  u.ctx.close();
 });
 
 test('5. the log budget is set at setup, and a bridge that has used it up is reported as that', async () => {

@@ -2,6 +2,7 @@
 // accounts, settings from earlier versions, and a setup that says what it will do first.
 //   node --test "tests/server/*.test.mjs"
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -10,7 +11,8 @@ import * as game from '../../server/lib/game.mjs';
 import { acquireLock, gameKey, loadConfig, saveConfig } from '../../server/lib/home.mjs';
 import { Link } from '../../server/lib/link.mjs';
 import { findSavedVariables, savedVariablesByAccount } from '../../server/lib/savedvars.mjs';
-import { Context, callTool } from '../../server/lib/tools.mjs';
+import { Context, callTool, notices } from '../../server/lib/tools.mjs';
+import * as workspace from '../../server/lib/workspace.mjs';
 import { ROOT, fakeGame, temp } from './kit.mjs';
 
 const addonsDir = (gameDir) => path.join(gameDir, 'Interface', 'AddOns');
@@ -242,6 +244,62 @@ test('two game folders are kept apart, and a workspace stays with the one it is 
   assert.equal(moved.isError, false, moved.text);
   assert.equal(loadConfig(home).workspaces[one].game, second);
   assert.ok(fs.lstatSync(path.join(addonsDir(second), 'OneUI')).isSymbolicLink());
+});
+
+test('after a game patch the interface numbers are brought up to date, and a new session is told what is out of step', async () => {
+  const forever = fakeGame();
+  const home = temp('wcp-home-');
+  const root = path.join(temp('wcp-ws-'), 'ui');
+  const ctx = context(home, root);
+  assert.equal((await callTool(ctx, 'wow_setup', { game_dir: forever, workspace_dir: root, addon_name: 'MyUI', ring_size: 50 })).isError, false);
+  const ws = workspace.findWorkspace(root);
+  const hook = (cwd, homeDir = home) => spawnSync(process.execPath, [path.join(ROOT, 'hooks', 'notice.mjs')], {
+    input: JSON.stringify({ hook_event_name: 'SessionStart', cwd }), encoding: 'utf8', env: { ...process.env, WOW_COPILOT_HOME: homeDir, CLAUDE_PLUGIN_ROOT: ROOT },
+  });
+  assert.deepEqual(notices(ctx, ws), [], 'nothing to say when all is in step');
+  assert.deepEqual([hook(root).stdout, hook(root).status], ['', 0]);
+
+  // The game is patched: 1.60.1 becomes 1.60.2, and with it the interface number.
+  const info = path.join(path.dirname(forever), '.build.info');
+  fs.writeFileSync(info, fs.readFileSync(info, 'utf8').replace('1.60.1.71309', '1.60.2.72000'));
+  const [note] = notices(ctx, ws);
+  assert.match(note, /^wow-copilot needs an update here: the game was patched to 1\.60\.2\.72000 and the bridge is still marked for interface 16001, so the game lists it as out of date and may not load it; MyUI\.toc is made for interface 16001 and the client is 16002\./);
+  assert.match(note, /call wow_setup with plan: true .* and call wow_reload so the game loads the result\.$/);
+  assert.equal(hook(root).stdout.trim(), note, 'the session-start hook says the same');
+  assert.equal(hook(home).stdout, '', 'and says nothing outside a workspace');
+  const before = await callTool(ctx, 'wow_doctor', {});
+  assert.match(before.text, /FAIL {2}Interface number: bridge says 16001, the client is 16002/);
+  assert.match(before.text, /FAIL {2}Addon interface number: MyUI\.toc says 16001, the client is 16002/);
+
+  const plan = await callTool(ctx, 'wow_setup', { plan: true, workspace_dir: root });
+  assert.match(plan.text, /Two things in it would be brought up to date and nothing else touched/);
+  const done = await callTool(ctx, 'wow_setup', { workspace_dir: root });
+  assert.match(done.text, /MyUI\.toc: now made for interface 16002 \(it said 16001\), so the game does not list the addon as out of date\./);
+  const toc = (name) => fs.readFileSync(path.join(addonsDir(forever), name, `${name}.toc`), 'utf8');
+  for (const name of ['WowCopilot', 'WowCopilot_Slot_0001', 'WowCopilot_Slot_0050', 'MyUI']) assert.match(toc(name), /^## Interface: 16002$/m, name);
+  assert.deepEqual(notices(ctx, ws), []);
+  assert.match((await callTool(ctx, 'wow_doctor', {})).text, /Everything checks out\./);
+
+  // A TOC that names several clients keeps the others; one without the line gets it.
+  fs.writeFileSync(ws.toc, toc('MyUI').replace('## Interface: 16002', '## Interface: 11508, 16001'));
+  assert.deepEqual(workspace.syncInterface(ws, 16002).now, [11508, 16001, 16002]);
+  assert.equal(workspace.syncInterface(ws, 16002).changed, false);
+  fs.writeFileSync(ws.toc, toc('MyUI').replace(/^## Interface:.*\n/m, ''));
+  assert.deepEqual(workspace.syncInterface(ws, 16002).now, [16002]);
+
+  // The other things a new session should hear about.
+  const core = path.join(addonsDir(forever), 'WowCopilot', 'Core.lua');
+  fs.writeFileSync(core, fs.readFileSync(core, 'utf8').replace(/B\.version = "[^"]+"/, 'B.version = "0.1.0"'));
+  const runtime = path.join(ws.addonDir, 'Runtime.lua');
+  fs.writeFileSync(runtime, fs.readFileSync(runtime, 'utf8').replace(/version = "\d+"/, 'version = "1"'));
+  assert.match(notices(ctx, ws)[0], /the bridge in the game folder is version 0\.1\.0 and this plugin ships \d+\.\d+\.\d+; the addon's Runtime\.lua is version 1 and this plugin ships \d+\./);
+  assert.equal((await callTool(ctx, 'wow_link', { unlink: true })).isError, false);
+  assert.match(notices(ctx, ws).at(-1), /^The addon MyUI is not linked into the game, so the game does not load it: wow_link\.$/);
+  // The workspace was cloned onto a computer where nothing is set up.
+  assert.match(hook(root, temp('wcp-home-')).stdout, /^This folder is a wow-copilot workspace, but wow-copilot is not set up on this computer\./);
+  // A broken workspace file ends the hook quietly; it never fails a session.
+  fs.writeFileSync(path.join(root, 'wow-copilot.json'), '{ not json');
+  assert.deepEqual([hook(root).stdout, hook(root).status], ['', 0]);
 });
 
 test('with several accounts the newest saved file counts, and the doctor says how many there are', async () => {

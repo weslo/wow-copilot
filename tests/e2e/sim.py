@@ -675,6 +675,52 @@ def main():
             time.sleep(0.05)
         time.sleep(0.6)
         expect("a reload gives the budget back", tool("eval", code="return 3"), "1: 3")
+
+        # --- An update: the plugin and the bridge in the game are no longer one version ---
+        def reload_game():
+            before = runner.sessions
+            runner.in_game(lambda session: session.lua.execute("__mock.reloadRequested = true"))
+            until = time.time() + 20
+            while time.time() < until and runner.sessions == before:
+                time.sleep(0.05)
+            time.sleep(0.6)
+
+        expect("setup with the usual budget", tool("setup", game_dir=game_dir, workspace_dir=workspace, log_budget_mb=200), "updated")
+        core = os.path.join(game.addons, "WowCopilot", "Core.lua")
+        with open(core, "r", encoding="utf-8") as handle:
+            shipped = handle.read()
+        other = shipped.replace("B.protocol = 1", "B.protocol = 2")
+        other = re.sub(r'B\.version = "[^"]+"', 'B.version = "9.9.9"', other)
+        check("the test can make a bridge of another version", other != shipped and "B.protocol = 2" in other)
+        with open(core, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(other)
+        reload_game()  # the game now runs a bridge that speaks another version of the protocol
+
+        out = tool("status")
+        expect("a bridge of another version is named", out, "Game: answering, but not usable yet",
+               "running in the game is version 9.9.9, which speaks version 2 of the protocol", "Run wow_setup: it installs bridge")
+        out = tool("eval", code="WCP_OTHER_VERSION = true return 1")
+        expect("nothing is sent to it", out, "the game runs nothing this helper sends", "Run wow_setup")
+        time.sleep(0.5)
+        check("and nothing ran", runner.in_game(lambda session: session.lua.globals().WCP_OTHER_VERSION) is None)
+
+        expect("setup installs the matching bridge", tool("setup", game_dir=game_dir, workspace_dir=workspace), "Bridge addon: updated")
+        with open(core, "r", encoding="utf-8") as handle:
+            check("the bridge on disk is the shipped one again", handle.read() == shipped)
+        out = tool("status")
+        expect("now only a reload is missing", out, "is installed, and the game loads it at its next reload: call wow_reload")
+
+        # The old bridge cannot run commands for this helper, but it shows its reload button.
+        sessions = runner.sessions
+        runner.auto_reload = True
+        out = tool("reload", reason="Loading the updated bridge.")
+        runner.auto_reload = False
+        expect("one click loads the new bridge", out, "The interface reloaded", "Clock enabled")
+        check("the game reloaded once for it", runner.sessions == sessions + 1)
+        out = tool("status")
+        expect("and the two are in step again", out, "Game: connected")
+        check("no advice is left over", "wow_setup" not in out and "9.9.9" not in out)
+        expect("commands run again", tool("eval", code="return 6 * 7"), "1: 42")
     finally:
         runner.stop.set()
         runner.thread.join(timeout=10)

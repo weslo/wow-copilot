@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  BRIDGE, DEFAULT_RING, MAX_RING, MIN_RING, checkAddonName, installBridge, installedBridge, linkState, linkWorkspace, listForeign,
+  BRIDGE, DEFAULT_RING, MAX_RING, MIN_RING, PROTOCOL, bridgeAtAGlance, checkAddonName, installBridge, installedBridge, linkState, linkWorkspace, listForeign,
   shippedBridgeVersion, unlinkWorkspace,
 } from './addons.mjs';
 import {
@@ -24,7 +24,8 @@ import { checkFolderName, describeAddon, follow, listAddons, readSaved, savedFil
 import { MIRROR, defaultSourceDir, fetchSource, readSource, searchSource, sourceStatus } from './source.mjs';
 import { ensureApplied, hashFile, isModuleFile, pendingChanges, saveApplied } from './sync.mjs';
 import {
-  findWorkspace, gitInit, isEmptyDir, lint, listModules, scaffold, syncToc, templateValues, tocIsCurrent, upgradeRuntime,
+  findWorkspace, gitInit, isEmptyDir, lint, listModules, scaffold, syncInterface, syncToc, templateValues, tocInterfaces, tocIsCurrent,
+  upgradeRuntime,
 } from './workspace.mjs';
 
 export const HELPER_VERSION = '0.4.0';
@@ -177,9 +178,27 @@ function describeModules(workspaces, only) {
   return lines;
 }
 
-function explain(error) {
+/**
+ * What to do when the bridge running in the game, the bridge on disk and this plugin are not
+ * one version: after a plugin update, until setup has run and the interface has reloaded.
+ * Null when there is nothing to do. `running` is the version the game reported, if it did.
+ */
+function versionAdvice(ctx, gameDir, running) {
+  const shipped = shippedBridgeVersion(ctx.bridgeSource);
+  const onDisk = installedBridge(gameDir).version;
+  if (onDisk !== shipped) return `Run wow_setup: it installs bridge ${shipped} in place of ${onDisk || 'what is there'}. Then call wow_reload, so that the game loads it.`;
+  if (running && running !== shipped) return `Bridge ${shipped} is installed, and the game loads it at its next reload: call wow_reload.`;
+  return null;
+}
+
+function explain(error, ctx) {
   // `detail` is what another program said (git, say): it is passed on as outside text.
   const detail = typeof error.detail === 'string' && error.detail !== '' ? `\n${FROM_GAME}\n${error.detail}` : '';
+  if (error instanceof LinkError && error.code === 'protocol' && ctx) {
+    const gameDir = ctx.chosenGame();
+    const advice = gameDir && isGameDir(gameDir) ? versionAdvice(ctx, gameDir, error.running) : null;
+    return `${error.message} ${advice ?? 'The bridge on disk is the one this plugin ships, so a reload should put it right: call wow_reload.'}`;
+  }
   if (error instanceof LinkError || error instanceof ToolError || error.code === 'locked') return error.message + detail;
   return `${error.name}: ${error.message}${detail}`;
 }
@@ -329,7 +348,10 @@ function describePlan(plan) {
   if (plan.accounts > 1) out.push(`Accounts: ${plan.accounts} accounts play from this folder. The bridge would load for each of them.`);
   if (plan.root) {
     const git = hasProgram('git');
-    if (plan.workspace) out.push(`Workspace: ${plan.root} exists, with the addon "${plan.workspace.addon}". It would be left as it is, apart from an update of an untouched Runtime.lua.`);
+    if (plan.workspace) {
+      out.push(`Workspace: ${plan.root} exists, with the addon "${plan.workspace.addon}". Two things in it would be brought up to date and nothing else touched: `
+        + 'a Runtime.lua that nobody has changed by hand, and the interface number in the TOC when the game has been patched.');
+    }
     else if (plan.addon) {
       out.push(`Workspace: would be created at ${plan.root}, with the addon "${plan.addon}"`
         + (git ? ' and a git repository with a first commit.' : '. git is not installed, so it would not be a repository, and wow_checkpoint and wow_undo would not work until it is.'));
@@ -392,6 +414,11 @@ async function wowSetup(ctx, args) {
       } else if (runtime.status === 'modified') {
         out.push(`Runtime.lua: left alone, because it has been changed by hand. It is version ${runtime.version}; this plugin ships ${runtime.latest}. `
           + 'Live apply works best with the current version: compare it with templates/workspace in the plugin.');
+      }
+      const toc = syncInterface(workspace, interfaceVersion);
+      if (toc.changed) {
+        out.push(`${workspace.addon}.toc: now made for interface ${interfaceVersion}${toc.before.length ? ` (it said ${toc.before.join(', ')})` : ''}, `
+          + 'so the game does not list the addon as out of date. It reads the TOC at the next reload.');
       }
     }
     const linked = linkWorkspace(gameDir, workspace.addon, workspace.addonDir);
@@ -496,6 +523,11 @@ async function wowDoctor(ctx, args) {
       add(good, 'Workspace link', good ? `AddOns\\${workspace.addon} points to ${workspace.addonDir}`
         : state.exists ? `AddOns\\${workspace.addon} exists but is not a link to this workspace` : `AddOns\\${workspace.addon} does not exist`,
       'Run wow_link.');
+      if (build.interface) {
+        const made = tocInterfaces(fs.existsSync(workspace.toc) ? fs.readFileSync(workspace.toc, 'utf8') : '');
+        add(made.includes(build.interface), 'Addon interface number', `${workspace.addon}.toc says ${made.join(', ') || 'nothing'}, the client is ${build.interface}`,
+          'The game was patched. Run wow_setup with this workspace_dir, or the game will list the addon as out of date and may not load it.');
+      }
       // Only a look: the doctor changes nothing, wow_apply is what writes the list.
       add(true, 'Module list', `${listModules(workspace).length} module file(s)${tocIsCurrent(workspace) ? ', all listed in the TOC' : '; the TOC is out of step, which wow_apply puts right'}`);
       const linted = lint(workspace);
@@ -511,7 +543,7 @@ async function wowDoctor(ctx, args) {
         const reply = await link.request({ kind: 'ping' }, { timeoutMs: ctx.ms(15) });
         add(reply.ok === true, 'Game answers', `yes; ${Number(reply.remaining) || 0} slots left this session`);
       } catch (error) {
-        add(false, 'Game answers', explain(error), 'Start the game with the bridge enabled, or type /wcp in game.');
+        add(false, 'Game answers', explain(error, ctx), error.code === 'protocol' ? null : 'Start the game with the bridge enabled, or type /wcp in game.');
       }
     }
   }
@@ -520,6 +552,56 @@ async function wowDoctor(ctx, args) {
   const lines = checks.map((c) => `${c.ok ? 'ok  ' : 'FAIL'}  ${c.what}: ${c.detail}${c.ok || !c.fix ? '' : `\n      Fix: ${c.fix}`}`);
   lines.push('', failed.length ? `${failed.length} check(s) failed.` : 'Everything checks out.');
   return lines.join('\n');
+}
+
+/**
+ * What needs doing in a workspace after a plugin update or a game patch, as short sentences
+ * in the helper's own words. Empty when all is well. It only reads a few small files, so the
+ * session-start hook can ask every time, and it never talks to the game.
+ */
+export function notices(ctx, workspace) {
+  const out = [];
+  const gameDir = ctx.chosenGame(workspace);
+  if (!gameDir) return ['This folder is a wow-copilot workspace, but wow-copilot is not set up on this computer. The setup skill does that: wow_setup with this workspace_dir.'];
+  if (!isGameDir(gameDir)) return [`The game folder wow-copilot was set up for is gone: ${gameDir}. Run wow_setup again.`];
+  const shipped = shippedBridgeVersion(ctx.bridgeSource);
+  const bridge = bridgeAtAGlance(gameDir);
+  const build = readBuildInfo(gameDir);
+  const fixes = [];
+  if (!bridge.installed) fixes.push('the bridge addon is not in the game\'s AddOns folder');
+  else {
+    if (bridge.version !== shipped) fixes.push(`the bridge in the game folder is version ${bridge.version} and this plugin ships ${shipped}`);
+    if (build.interface && bridge.interface !== build.interface) {
+      fixes.push(`the game was patched to ${build.version} and the bridge is still marked for interface ${bridge.interface}, so the game lists it as out of date and may not load it`);
+    }
+  }
+  let toc = '';
+  try {
+    toc = fs.readFileSync(workspace.toc, 'utf8');
+  } catch {
+    // a workspace without its TOC: the doctor says so
+  }
+  const made = tocInterfaces(toc);
+  if (build.interface && made.length > 0 && !made.includes(build.interface)) {
+    fixes.push(`${workspace.addon}.toc is made for interface ${made.join(', ')} and the client is ${build.interface}`);
+  }
+  const version = (file) => {
+    try {
+      return /version = "(\d+)"/.exec(fs.readFileSync(file, 'utf8'))?.[1] ?? null;
+    } catch {
+      return null;
+    }
+  };
+  const runtime = version(path.join(workspace.addonDir, 'Runtime.lua'));
+  const latest = version(path.join(ctx.templateDir, '__ADDON__', 'Runtime.lua'));
+  if (runtime && latest && Number(runtime) < Number(latest)) fixes.push(`the addon's Runtime.lua is version ${runtime} and this plugin ships ${latest}`);
+  if (fixes.length) {
+    out.push(`wow-copilot needs an update here: ${fixes.join('; ')}. Tell the player, then call wow_setup with plan: true and this workspace_dir to see what it would change, `
+      + 'run it when they agree, and call wow_reload so the game loads the result.');
+  }
+  const state = linkState(gamePaths(gameDir).addons, workspace.addon);
+  if (!state.exists) out.push(`The addon ${workspace.addon} is not linked into the game, so the game does not load it: wow_link.`);
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -577,7 +659,7 @@ async function wowStatus(ctx, args) {
     const shipped = shippedBridgeVersion(ctx.bridgeSource);
     const running = /^\d+(\.\d+){1,3}$/.test(String(s.bridge)) ? String(s.bridge) : null;
     if (running && running !== shipped) {
-      lines.push(`The game is running bridge ${running}; this plugin ships ${shipped}. Run wow_setup if that has not been done, then reload.`);
+      lines.push(`The game is running bridge ${running}; this plugin ships ${shipped}. ${versionAdvice(ctx, link.gameDir, running)}`);
     }
     const workspace = ctx.workspace();
     if (workspace && link.hello) {
@@ -605,7 +687,7 @@ async function wowStatus(ctx, args) {
     lines.push(`Log written by the bridge this session: ${Math.round((s.logBytes || 0) / 1024)} KB.`);
   } catch (error) {
     if (!(error instanceof LinkError)) throw error;
-    lines.push('', `Game: not connected. ${error.message}`);
+    lines.push('', `Game: ${error.code === 'protocol' ? 'answering, but not usable yet' : 'not connected'}. ${explain(error, ctx)}`);
   }
   return lines.join('\n');
 }
@@ -693,7 +775,12 @@ async function wowEval(ctx, args) {
   }
 }
 
-function describeBoot(hello, addon) {
+function describeBoot(hello, addon, ctx) {
+  if (hello.protocol !== undefined && hello.protocol !== PROTOCOL) {
+    const gameDir = ctx?.chosenGame();
+    return `The interface reloaded, but the bridge it loaded still speaks version ${Number(hello.protocol) || '?'} of the protocol; this helper speaks version ${PROTOCOL}. `
+      + ((gameDir && versionAdvice(ctx, gameDir, null)) || 'The bridge on disk is the one this plugin ships. Check in the game\'s AddOns list that wow-copilot is enabled, then reload again.');
+  }
   const boot = hello.boot || {};
   const build = list(hello.build);
   const lines = [`The interface ${boot.reload ? 'reloaded' : 'loaded'} at ${new Date(hello.stamp).toTimeString().slice(0, 8)}.`];
@@ -734,12 +821,14 @@ async function reloadAndWait(ctx, { reason, waitSeconds, waitOnly }) {
       await link.connect({ timeoutMs: ctx.ms(42) });
       const reply = await link.request({ kind: 'reload', reason }, { timeoutMs: ctx.ms(15) });
       if (reply.waiting === 'combat') prompt = 'combat';
+      // A bridge of another version shows its button when asked, but cannot say that it did.
+      if (reply.otherProtocol !== undefined) prompt = 'asked';
     } catch (error) {
       if (!(error instanceof LinkError)) throw error;
       prompt = error.message;
     }
   }
-  if (prompt !== 'shown' && prompt !== 'earlier' && prompt !== 'combat') {
+  if (prompt !== 'shown' && prompt !== 'earlier' && prompt !== 'combat' && prompt !== 'asked') {
     // The reload button could not be shown. A reload the player types still reports back.
     const hello = await link.waitForBoot(bootId, ctx.ms(5));
     return { hello, prompt, bootId };
@@ -752,6 +841,10 @@ function describeWaiting(result, waitSeconds) {
   if (result.prompt === 'combat') {
     return `The player is in combat, so the reload button waits: it appears on their screen when the fight ends (waited ${waitSeconds} s). `
       + 'Call this tool again with wait_only: true to read the boot report once they have clicked it.';
+  }
+  if (result.prompt === 'asked') {
+    return `The bridge running in the game is another version, so it was asked for its reload button but cannot confirm it (waited ${waitSeconds} s). `
+      + 'If the player sees no "Reload now" button, ask them to type /reload. Then call this tool again with wait_only: true to read the boot report.';
   }
   if (result.prompt !== 'shown' && result.prompt !== 'earlier') {
     return `The reload button could not be shown in the game: ${result.prompt}\n`
@@ -768,7 +861,7 @@ async function wowReload(ctx, args) {
   if (!result.hello) return describeWaiting(result, waitSeconds);
   const workspace = ctx.workspace();
   if (workspace) rememberModules(ctx, workspace, ensureApplied(ctx.home, workspace, result.hello, ctx.scale), result.hello.boot?.workspaces);
-  return describeBoot(result.hello, workspace?.addon);
+  return describeBoot(result.hello, workspace?.addon, ctx);
 }
 
 /** Remembers what the modules of the workspace addon are, as the game last reported them. */
@@ -822,7 +915,7 @@ async function wowApply(ctx, args) {
     const result = await reloadAndWait(ctx, { reason: args.reason || reason, waitSeconds, waitOnly: args.wait_only });
     if (!result.hello) return [...lines, describeWaiting(result, waitSeconds)].join('\n');
     rememberModules(ctx, workspace, ensureApplied(ctx.home, workspace, result.hello, ctx.scale), result.hello.boot?.workspaces);
-    return [...lines, describeBoot(result.hello, workspace.addon)].join('\n');
+    return [...lines, describeBoot(result.hello, workspace.addon, ctx)].join('\n');
   };
   if (args.wait_only) return byReload();
 
@@ -1526,6 +1619,6 @@ export async function callTool(ctx, name, args) {
     if (typeof result === 'string') return { text: sealOutsideText(result), images: [], isError: false };
     return { text: sealOutsideText(result.text), images: result.images || [], isError: false };
   } catch (error) {
-    return { text: sealOutsideText(explain(error)), images: [], isError: true };
+    return { text: sealOutsideText(explain(error, ctx)), images: [], isError: true };
   }
 }

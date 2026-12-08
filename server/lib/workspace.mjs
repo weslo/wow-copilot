@@ -187,6 +187,35 @@ export function tocIsCurrent(workspace) {
   return listed.length === modules.length && listed.every((line, i) => line === modules[i]);
 }
 
+/** The interface numbers a TOC says the addon is made for: "## Interface: 16001, 16002". */
+export function tocInterfaces(text) {
+  const line = /^## Interface:(.*)$/m.exec(text);
+  return line ? line[1].split(',').map((part) => Number(part.trim())).filter((n) => Number.isInteger(n) && n > 0) : [];
+}
+
+/**
+ * Makes the addon's TOC name the client's interface number. After a game patch the game
+ * lists an addon with the old number as out of date and, unless the player has ticked "Load
+ * out of date AddOns", does not load it. A TOC that names several clients keeps the others.
+ */
+export function syncInterface(workspace, interfaceVersion) {
+  let original;
+  try {
+    original = fs.readFileSync(workspace.toc, 'utf8');
+  } catch {
+    return { changed: false, missing: true };
+  }
+  const before = tocInterfaces(original);
+  if (before.includes(interfaceVersion)) return { changed: false, before };
+  const numbers = before.length > 1 ? [...before, interfaceVersion].join(', ') : String(interfaceVersion);
+  const newline = original.includes('\r\n') ? '\r\n' : '\n';
+  const text = /^## Interface:.*$/m.test(original)
+    ? original.replace(/^## Interface:.*$/m, `## Interface: ${numbers}`)
+    : `## Interface: ${numbers}${newline}${original}`;
+  fs.writeFileSync(workspace.toc, text);
+  return { changed: true, before, now: tocInterfaces(text) };
+}
+
 /** A TOC without its module list: what has to stay the same for a change to load without a reload. */
 export function tocCore(text) {
   const lines = text.split(/\r?\n/);

@@ -98,10 +98,26 @@ test('an addon is ready for a release only when it is saved, made for the client
   ].join('\n'));
   save(w);
   const uses = check(w);
-  assert.match(uses.problems.join('\n'), /^3 line\(s\) in the modules use the bridge \(WowCopilot\)/m);
+  assert.match(uses.problems.join('\n'), /^3 line\(s\) in the addon's Lua use the bridge \(WowCopilot\)/m);
   assert.deepEqual(uses.listed.slice(uses.listed.indexOf('Lines that use the bridge:') + 1, uses.listed.indexOf('Lines that use the bridge:') + 4),
     ['modules/Clock.lua:7', 'modules/Clock.lua:9', 'modules/Clock.lua:10']);
   fs.writeFileSync(w.clock, 'local ADDON, ns = ...\nlocal M = ns.NewModule("Clock")\nfunction M:OnEnable() end\n');
+  save(w);
+  assert.deepEqual(check(w).problems, []);
+
+  // A Lua file beside the modules, named in the TOC, is looked at as well. A file whose name has letters beyond ASCII is found.
+  const tocBefore = fs.readFileSync(w.ws.toc, 'utf8');
+  fs.writeFileSync(path.join(w.ws.addonDir, 'Größe.lua'), 'local size = 1\n');
+  fs.writeFileSync(path.join(w.ws.addonDir, 'Extra.lua'), 'WowCopilot_Receive(1, {})\n');
+  fs.writeFileSync(w.ws.toc, tocBefore.replace('Runtime.lua', 'Runtime.lua\nGröße.lua\nExtra.lua'));
+  save(w);
+  const beside = check(w);
+  assert.equal(beside.problems.length, 1, beside.problems.join('\n'));
+  assert.match(beside.problems[0], /^1 line\(s\) in the addon's Lua use the bridge/);
+  assert.ok(beside.listed.includes('Extra.lua:1'));
+  fs.rmSync(path.join(w.ws.addonDir, 'Größe.lua'));
+  fs.rmSync(path.join(w.ws.addonDir, 'Extra.lua'));
+  fs.writeFileSync(w.ws.toc, tocBefore);
   save(w);
   assert.deepEqual(check(w).problems, []);
 
@@ -129,6 +145,8 @@ test('an addon is ready for a release only when it is saved, made for the client
 test('"prepare" writes the version, the workflow and a tag, and "build" makes what the workflow will', { skip: !hasGit }, () => {
   const w = workspaceWith();
   assert.throws(() => release.prepareRelease(w.ws, 'one'), /version must look like 1\.0\.0/);
+  // A preview built before anything is prepared does not make the workspace look changed.
+  assert.deepEqual([release.buildRelease(w.ws).tagged, w.git('status', '--porcelain')], [false, '']);
   const done = release.prepareRelease(w.ws, '1.2.3');
   assert.equal(done.tag, 'v1.2.3');
   assert.match(done.did.join('; '), /MyUI\.toc now says version 1\.2\.3; \.github\/workflows\/release\.yml written.*; saved as checkpoint [0-9a-f]{7,}; tagged v1\.2\.3/);
@@ -191,6 +209,14 @@ test('the script the workflow runs on GitHub builds the same release as the help
     [{ flavor: 'forever', interface: 16001 }, { flavor: 'forever', interface: 16002 }]);
   const names = (file) => release.zipEntries(fs.readFileSync(file)).filter((name) => !name.endsWith('/')).sort();
   assert.deepEqual(names(path.join(there, 'MyUI-v2.0.0.zip')), names(local.zip));
+  // A version that is more than a version number builds nothing: it would end up inside release.json.
+  const tocPath = path.join(there, 'MyUI', 'MyUI.toc');
+  const good = fs.readFileSync(tocPath, 'utf8');
+  fs.writeFileSync(tocPath, good.replace('## Version: 2.0.0', '## Version: 2.0.0","x":"'));
+  const odd = run('v2.0.0');
+  assert.equal(odd.status, 1);
+  assert.match(odd.stdout, /is not a plain version number/);
+  fs.writeFileSync(tocPath, good);
   // A tag that does not match the TOC's version builds nothing: the release would lie about what it is.
   fs.rmSync(path.join(there, 'release.json'));
   const wrong = run('v2.0.1');

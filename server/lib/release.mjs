@@ -105,6 +105,9 @@ jobs:
           TAG="$GITHUB_REF_NAME"
           TOC="$ADDON/$ADDON.toc"
           VERSION="$(sed -n 's/^## Version: *//p' "$TOC" | tr -d '\\r' | head -n 1)"
+          case "$VERSION" in
+            ''|*[!0-9A-Za-z.-]*) echo "The '## Version:' line in $TOC is not a plain version number."; exit 1 ;;
+          esac
           if [ "v$VERSION" != "$TAG" ]; then
             echo "The tag $TAG does not match '## Version: $VERSION' in $TOC."
             exit 1
@@ -192,7 +195,8 @@ export function checkRelease(workspace, { templateDir, historyDir, clientInterfa
     }
     for (const key of ['title', 'notes']) if (!toc.fields[key]) notes.push(`The TOC has no "## ${key[0].toUpperCase()}${key.slice(1)}:" line, which is what players see in the game's AddOns list.`);
     if (!tocIsCurrent(workspace)) problems.push('The TOC\'s module list is out of step with the modules folder. wow_apply puts it right.');
-    const tracked = usable ? new Set(git(workspace.root, 'ls-files', '--', addon).out.split('\n').filter(Boolean)) : null;
+    // (quotepath off: a name with letters beyond ASCII is listed as it is, not as escapes.)
+    const tracked = usable ? new Set(git(workspace.root, '-c', 'core.quotepath=off', 'ls-files', '--', addon).out.split('\n').filter(Boolean)) : null;
     for (const file of toc.files) {
       const full = path.join(workspace.addonDir, file);
       if (!fs.existsSync(full)) problems.push(`The TOC lists ${file}, which does not exist.`);
@@ -212,9 +216,12 @@ export function checkRelease(workspace, { templateDir, historyDir, clientInterfa
   }
 
   // The addon must stand alone: nobody who installs it has the bridge.
+  // Every Lua file the game loads is looked at, but for the runtime: its one use of the
+  // bridge is the registration behind a check, and a changed runtime gets a note below.
   const mentions = [];
-  for (const line of listModules(workspace)) {
-    const relative = line.replace(/\\/g, '/');
+  const lua = new Set(listModules(workspace).map((line) => line.replace(/\\/g, '/')));
+  for (const file of toc ? toc.files : []) if (/\.lua$/i.test(file) && file.toLowerCase() !== 'runtime.lua') lua.add(file);
+  for (const relative of lua) {
     let code = '';
     try {
       code = withoutComments(fs.readFileSync(path.join(workspace.addonDir, relative), 'utf8'));
@@ -226,7 +233,7 @@ export function checkRelease(workspace, { templateDir, historyDir, clientInterfa
     });
   }
   if (mentions.length) {
-    problems.push(`${mentions.length} line(s) in the modules use the bridge (WowCopilot). The addon has to work for people who do not have it: take those uses out.`);
+    problems.push(`${mentions.length} line(s) in the addon's Lua use the bridge (WowCopilot). The addon has to work for people who do not have it: take those uses out.`);
     listed.push('Lines that use the bridge:', ...mentions.slice(0, 20));
   }
   if (templateDir && toc && fs.existsSync(path.join(workspace.addonDir, 'Runtime.lua'))) {
@@ -336,6 +343,9 @@ export function buildRelease(workspace) {
   const from = tagged ? tag : 'HEAD';
   const dist = path.join(workspace.root, 'dist');
   fs.mkdirSync(dist, { recursive: true });
+  // The folder ignores itself, so a build never makes the workspace look changed, also
+  // before "prepare" has added dist/ to the workspace's own ignore file.
+  fs.writeFileSync(path.join(dist, '.gitignore'), '*\n');
   const zip = path.join(dist, `${workspace.addon}-${tag}.zip`);
   const archive = git(workspace.root, 'archive', '--format=zip', `--prefix=${workspace.addon}/`, '-o', zip, `${from}:${workspace.addon}`);
   if (!archive.ok) {

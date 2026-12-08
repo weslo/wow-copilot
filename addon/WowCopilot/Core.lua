@@ -100,6 +100,9 @@ local function initDB()
     if db.enabled == nil then db.enabled = true end
     if type(db.errors) ~= "table" then db.errors = {} end
     if type(db.stats) ~= "table" then db.stats = {} end
+    -- How many interface sessions this saved data has been through. More than one means it
+    -- was written at the end of a session and read back at the start of the next.
+    db.sessions = (tonumber(db.sessions) or 0) + 1
     B.db = db
 end
 

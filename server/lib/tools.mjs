@@ -18,6 +18,7 @@ import {
 import { homeDir, loadConfig, saveConfig } from './home.mjs';
 import { Link, LinkError } from './link.mjs';
 import { findSavedVariables, parseSavedVariables, savedVariablesByAccount } from './savedvars.mjs';
+import { buildOf, recordOf, runSelftest, summarize as summarizeSelftest } from './selftest.mjs';
 import { NEVER, blockedNames, checkSideEffects } from './sidefx.mjs';
 import { crop, decodeTga, encodePng, frameBox, shrink } from './image.mjs';
 import { checkFolderName, describeAddon, follow, listAddons, readSaved, savedFiles, summarize } from './installed.mjs';
@@ -70,6 +71,7 @@ export class Context {
     this.errorsSeen = new Map();
     this.activeLink = null;
     this.focus = undefined;
+    this.selftestTried = new Set();
   }
 
   config() {
@@ -464,6 +466,7 @@ async function wowLink(ctx, args) {
 
 async function wowDoctor(ctx, args) {
   const checks = [];
+  const details = []; // what the game said about a check: outside text, shown last
   const add = (ok, what, detail, fix) => checks.push({ ok, what, detail, fix });
   const major = Number(process.versions.node.split('.')[0]);
   add(major >= 20, 'Node.js', `version ${process.versions.node}`, 'wow-copilot needs Node.js 20 or newer.');
@@ -536,21 +539,57 @@ async function wowDoctor(ctx, args) {
       add(true, 'Workspace', 'this folder is not a workspace (no wow-copilot.json here or above)');
     }
 
-    if (args.ping && bridge.installed) {
+    let answers = false;
+    if ((args.ping || args.selftest) && bridge.installed) {
       try {
         const link = ctx.link(workspace);
         link.touchSession();
         const reply = await link.request({ kind: 'ping' }, { timeoutMs: ctx.ms(15) });
-        add(reply.ok === true, 'Game answers', `yes; ${Number(reply.remaining) || 0} slots left this session`);
+        answers = reply.ok === true;
+        add(answers, 'Game answers', `yes; ${Number(reply.remaining) || 0} slots left this session`);
       } catch (error) {
-        add(false, 'Game answers', explain(error, ctx), error.code === 'protocol' ? null : 'Start the game with the bridge enabled, or type /wcp in game.');
+        const last = config.games[gameDir]?.selftest;
+        const patched = last && build.version && last.build !== build.version
+          ? ` The client is now ${build.version}; the bridge last passed its self-test on ${last.build}. If the game runs and the bridge is enabled, the patch may have closed one of the two file lanes.` : '';
+        add(false, 'Game answers', explain(error, ctx) + patched, error.code === 'protocol' ? null : 'Start the game with the bridge enabled, or type /wcp in game.');
       }
+    }
+
+    // The self-test: what this client build still allows. It runs by itself at the first
+    // contact with a new build; selftest: true runs it now and lists every check.
+    const stored = config.games[gameDir]?.selftest;
+    if (args.selftest && answers) {
+      try {
+        const result = await runSelftest(ctx.link(workspace), { timeoutMs: ctx.ms(15), scale: ctx.scale });
+        if (result.unknown) {
+          add(false, 'Self-test', 'the bridge running in the game does not know the self-test', versionAdvice(ctx, gameDir, null) ?? 'Reload the interface, so that the game loads the bridge that is installed.');
+        } else {
+          const fresh = ctx.config();
+          if (fresh.games[gameDir]) {
+            fresh.games[gameDir].selftest = recordOf(result);
+            saveConfig(fresh, ctx.home);
+          }
+          for (const check of result.checks) {
+            add(check.ok || check.optional, `Self-test, ${check.id}`, `${check.label}: ${check.ok ? 'yes' : check.optional ? 'no, and not needed' : 'NO'}`,
+              'A game patch may have changed what addons can do. Tell the player what no longer works; SECURITY.md and docs/CAPABILITIES in the plugin say what each part is for.');
+            if (check.detail) details.push(`${check.id}: ${check.detail}`);
+          }
+        }
+      } catch (error) {
+        add(false, 'Self-test', explain(error, ctx), 'Try again when the game answers.');
+      }
+    } else if (stored) {
+      const stale = build.version && stored.build !== build.version ? ` The client is now ${build.version}: the check runs again at the next contact with the game.` : '';
+      add(!stored.failed?.length, 'Self-test', summarizeSelftest(stored) + stale, 'Run wow_doctor with selftest: true while the game is running to check again.');
+    } else {
+      add(true, 'Self-test', 'not run yet; it runs by itself the first time the game answers');
     }
   }
 
   const failed = checks.filter((c) => !c.ok);
   const lines = checks.map((c) => `${c.ok ? 'ok  ' : 'FAIL'}  ${c.what}: ${c.detail}${c.ok || !c.fix ? '' : `\n      Fix: ${c.fix}`}`);
   lines.push('', failed.length ? `${failed.length} check(s) failed.` : 'Everything checks out.');
+  if (details.length) lines.push('', FROM_GAME, 'What the game reported for the self-test:', ...details);
   return lines.join('\n');
 }
 
@@ -645,9 +684,15 @@ async function wowStatus(ctx, args) {
   const link = ctx.link();
   link.touchSession();
   link.catchUp();
+  // A self-test that failed stays in view until a later one passes. `build` is the build the
+  // game is on now, when that is known: for another build the check is about to run again.
+  const failedSelftest = (build) => {
+    const record = ctx.config().games[link.gameDir]?.selftest;
+    return record?.failed?.length && (!build || build === record.build) ? [summarizeSelftest(record)] : [];
+  };
   if (!link.known && wait <= 0) {
     lines.push('Game: not connected. Call wow_status again without wait_seconds: 0 to reach out; an idle bridge answers within about 30 seconds.');
-    return lines.join('\n');
+    return [...lines, ...failedSelftest()].join('\n');
   }
   try {
     await link.connect({ timeoutMs: ctx.ms(Math.max(wait, 1)) });
@@ -669,6 +714,7 @@ async function wowStatus(ctx, args) {
       const waiting = [...pending.changed, ...pending.removed.map((rel) => `${rel} (deleted)`)];
       lines.push(waiting.length ? `Not yet in the game: ${waiting.join(', ')}. wow_apply applies them.` : 'The game has every file of the addon as it is on disk.');
     }
+    lines.push(...failedSelftest(buildOf(build)));
     lines.push('', FROM_GAME);
     lines.push(`Client ${build[0]} (${build[1]}), interface ${build[3]}, ${s.locale}.`);
     lines.push(`Session ${s.session}: up ${s.uptime} s, ${s.fps} fps, ${s.combat ? 'IN COMBAT' : 'not in combat'}.`);
@@ -687,7 +733,7 @@ async function wowStatus(ctx, args) {
     lines.push(`Log written by the bridge this session: ${Math.round((s.logBytes || 0) / 1024)} KB.`);
   } catch (error) {
     if (!(error instanceof LinkError)) throw error;
-    lines.push('', `Game: ${error.code === 'protocol' ? 'answering, but not usable yet' : 'not connected'}. ${explain(error, ctx)}`);
+    lines.push('', `Game: ${error.code === 'protocol' ? 'answering, but not usable yet' : 'not connected'}. ${explain(error, ctx)}`, ...failedSelftest());
   }
   return lines.join('\n');
 }
@@ -1591,6 +1637,7 @@ export const TOOLS = [
       properties: {
         workspace_dir: { type: 'string', description: 'The workspace folder. Defaults to the current project.' },
         ping: { type: 'boolean', description: 'Also send a ping to the running game.' },
+        selftest: { type: 'boolean', description: 'Also have the bridge check now what this client build allows, and list every check. It only looks. Needs the game running.' },
       },
     },
     handler: wowDoctor,
@@ -1608,6 +1655,49 @@ for (const tool of TOOLS) {
   };
 }
 
+/**
+ * Runs the self-test when the game has just answered on a client build, or with a bridge,
+ * that has not been checked yet: once, right after the tool that made contact. Returns a
+ * paragraph about it in the helper's own words, or null when there is nothing new.
+ */
+async function selftestIfNew(ctx) {
+  const link = ctx.activeLink;
+  if (!link || !link.release) return null;
+  const known = link.known;
+  if (!known || known.protocol !== PROTOCOL || !link.hello) return null;
+  const bridge = String(link.hello.bridge);
+  // A bridge that is behind the plugin gets updated first; it may not know the question.
+  if (bridge !== shippedBridgeVersion(ctx.bridgeSource)) return null;
+  const build = buildOf(list(link.hello.build));
+  const last = ctx.config().games[link.gameDir]?.selftest;
+  if (!build || !ctx.config().games[link.gameDir] || (last && last.build === build && last.bridge === bridge)) return null;
+  const attempt = `${link.gameDir} ${build} ${bridge}`;
+  if (ctx.selftestTried.has(attempt)) return null;
+  ctx.selftestTried.add(attempt);
+  let result;
+  try {
+    result = await runSelftest(link, { timeoutMs: ctx.ms(10), scale: ctx.scale });
+  } catch (error) {
+    if (error instanceof LinkError) return null; // the next tool call tries again
+    throw error;
+  }
+  if (result.unknown) return null;
+  const record = recordOf({ ...result, build: result.build ?? build, bridge: result.bridge ?? bridge });
+  const config = ctx.config();
+  if (!config.games[link.gameDir]) return null;
+  config.games[link.gameDir].selftest = record;
+  saveConfig(config, ctx.home);
+  const why = last ? `The client or the bridge has changed since the last check (build ${last.build}, bridge ${last.bridge}), so the bridge checked again what the client allows. `
+    : 'This is the first contact with this client build, so the bridge checked what the client allows. ';
+  return why + summarizeSelftest(record);
+}
+
+/** Adds a paragraph of the helper's own to a tool's answer: before the outside text, never inside it. */
+function addOwnWords(text, note) {
+  const at = text.indexOf(FROM_GAME);
+  return at === -1 ? `${text}\n\n${note}` : `${text.slice(0, at).replace(/\s+$/, '')}\n\n${note}\n\n${text.slice(at)}`;
+}
+
 /** Runs one tool. Never throws: a failure comes back as text with isError set. */
 export async function callTool(ctx, name, args) {
   const tool = TOOLS.find((t) => t.name === name);
@@ -1616,8 +1706,10 @@ export async function callTool(ctx, name, args) {
   try {
     const result = await tool.handler(ctx, args && typeof args === 'object' ? args : {});
     // Most tools answer with text; a screenshot adds pictures.
-    if (typeof result === 'string') return { text: sealOutsideText(result), images: [], isError: false };
-    return { text: sealOutsideText(result.text), images: result.images || [], isError: false };
+    let text = typeof result === 'string' ? result : result.text;
+    const note = await selftestIfNew(ctx).catch(() => null);
+    if (note) text = addOwnWords(text, note);
+    return { text: sealOutsideText(text), images: typeof result === 'string' ? [] : result.images || [], isError: false };
   } catch (error) {
     return { text: sealOutsideText(explain(error, ctx)), images: [], isError: true };
   }

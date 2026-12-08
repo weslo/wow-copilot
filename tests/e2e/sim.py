@@ -325,6 +325,42 @@ def main():
         out = tool("status")
         expect("status", out, "Game: connected", "interface 16001", "of 300 left", ADDON + ": no modules")
 
+        # --- The self-test: run once for a client build the helper has not met ---------
+        expect("the first contact brings a self-test", out, "This is the first contact with this client build",
+               "Self-test for client build 1.60.1.99999 with bridge", "everything wow-copilot needs is there (15 checks)",
+               "Not available, and not needed: Saved data has come back after a reload; Secret values can be recognised.")
+        check("the self-test is the helper's own words, outside the block of game text", out.index("Self-test for") < out.index("<game-data"))
+        out = tool("status")
+        check("it is not run again for the same build", "Self-test" not in out)
+        out = tool("doctor", selftest=True)
+        expect("the doctor lists every check", out, "ok    Game answers", "ok    Self-test, lanes: A slot was loaded and the answer came back through the log: yes",
+               "ok    Self-test, guard: The eval guard stops a blocked function however its name is put together: yes",
+               "ok    Self-test, api.secret: Secret values can be recognised: no, and not needed", "Everything checks out",
+               "What the game reported for the self-test:", "errors.where: ", "wcp-selftest")
+        check("the guard's own test left nothing behind", runner.in_game(
+            lambda session: session.lua.eval("WowCopilotSelfTestProbe == nil and WowCopilotSelfTestSpace == nil")))
+        check("and is not counted as a blocked call", "stopped by the eval guard" not in tool("status"))
+
+        # A patch arrives: a new build, and with it the client loses its screenshot call.
+        patch = 'GetBuildInfo = function() return "1.60.2", "100000", "Dec 9 2026", 16002 end\n%s'
+        runner.in_game(lambda session: session.lua.execute(patch % "WCP_KEPT_SCREENSHOT, Screenshot = Screenshot, nil"))
+        runner.in_game(lambda session: session.mock.slash("/wcp"))  # the bridge says hello again, with the new build
+        out = tool("eval", code="return 1 + 1")
+        expect("whichever tool makes contact brings the news", out, "1: 2", "The client or the bridge has changed since the last check (build 1.60.1.99999",
+               "Self-test for client build 1.60.2.100000", "1 of 15 checks FAILED: The game can take its own screenshot.", "wow_doctor with selftest: true shows the details")
+        out = tool("status")
+        expect("a failed self-test stays in view", out, "1 of 15 checks FAILED: The game can take its own screenshot.")
+        out = tool("doctor")
+        expect("the doctor fails on it", out, "FAIL  Self-test: Self-test for client build 1.60.2.100000", "check(s) failed")
+        out = tool("doctor", selftest=True)
+        expect("and names the missing call", out, "FAIL  Self-test, api.screenshot: The game can take its own screenshot: NO", "api.screenshot: not there: Screenshot")
+        # The next build puts it back.
+        runner.in_game(lambda session: session.lua.execute(patch.replace("100000", "100001") % "Screenshot = WCP_KEPT_SCREENSHOT"))
+        runner.in_game(lambda session: session.mock.slash("/wcp"))
+        out = tool("status")
+        expect("the next build is checked in its turn", out, "Self-test for client build 1.60.2.100001", "everything wow-copilot needs is there")
+        check("and the failure is gone", "FAILED" not in out)
+
         # --- Running Lua ---------------------------------------------------------------
         expect("eval expression", tool("eval", code="1 + 1"), "returned 1 value", "1: 2")
         out = tool("eval", code='local t = { a = 1, list = { 1, 2 }, f = print }\nreturn t, "two", nil')

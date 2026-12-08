@@ -16,5 +16,6 @@ Link.lua
 Commands.lua
 Inspect.lua
 Shot.lua
+Selftest.lua
 UI.lua
 Boot.lua

@@ -635,7 +635,9 @@ test('settings keep working when a workspace or a game folder has moved', async 
   fs.renameSync(old, moved);
   const dangling = await callTool(context(home, moved), 'wow_uninstall', { unlink: true });
   assert.match(dangling.text, /Left alone: AddOns\\MyUI is a link, but the folder it pointed to is gone\./);
-  fs.rmdirSync(path.join(addonsDir(forever), 'MyUI'));
+  // (A junction on Windows is removed like a folder; a link elsewhere like a file.)
+  if (process.platform === 'win32') fs.rmdirSync(path.join(addonsDir(forever), 'MyUI'));
+  else fs.unlinkSync(path.join(addonsDir(forever), 'MyUI'));
   assert.equal((await callTool(context(home, moved), 'wow_link', {})).isError, false);
   assert.equal(Object.keys(loadConfig(home).workspaces).length, 2, 'the settings now name both places');
   // An uninstall goes through all the same: the link is listed once, and the entry for the old place is dropped.

@@ -599,7 +599,7 @@ client on 2026-12-07.
 | Version handshake | Every protocol version answers a knock and shows its reload button for any other, and runs nothing else. The helper names the bridge that is running and says whether setup or only a reload is missing. |
 | Update flow | A session-start hook says what is out of step. Setup brings the bridge, the slots, an untouched `Runtime.lua` and the interface numbers up to date, and saves what it changed in the workspace as a checkpoint. One reload click loads it. |
 | Uninstall flow | `wow_uninstall` lists first and removes with `confirm: true`: the bridge and slots, on request the link and the helper's own files. It never touches a workspace, another addon or the game's WTF folder. |
-| Tests and CI | 73 unit tests and the end-to-end simulation, which gained scenarios for an update across protocol versions, the self-test, a simulated patch and lost saved data. A CI workflow runs them on Windows and Linux. The tests can no longer find a real game. |
+| Tests and CI | 73 unit tests and the end-to-end simulation, which gained scenarios for an update across protocol versions, the self-test, a simulated patch and lost saved data. A CI workflow runs them on Windows and Linux, with Node 20 and 24. The tests can no longer find a real game. |
 | Skills | `setup` plans first; new `update` and `uninstall`; `doctor` covers the self-test. |
 
 **How it was checked:**
@@ -629,12 +629,17 @@ client on 2026-12-07.
   helper asked the old bridge for its reload button, and one click loaded the new one. The
   self-test then ran in the real client for the first time and passed all fifteen checks,
   the eval guard among them.
+- **CI.** Its first run was also the first time the code ran on Linux and on Node 20. One test
+  failed there, and only the test was at fault: it removed a link in a way that works for a
+  Windows junction alone. Since that fix all seven jobs pass: the unit tests on Windows and
+  Linux with Node 20 and 24, the Lua lint, and the end-to-end simulation on both systems.
+- **The published version.** After the merge to `main`, 0.5.0 was installed from GitHub into a
+  clean Claude Code configuration with the README's two commands: enabled, server connected.
 
 **Still open:**
 
 - **The exit.** Nobody but the author has installed it, and no computer but the author's has
   run it. The trial run is a stand-in for that, not the thing itself.
-- **CI has not run.** It needs a push. Until then Linux and Node 20 are covered by reading only.
 - **A conversation in a fresh Claude Code session** with the plugin installed: whether the
   session-start note reaches Claude, and whether plain requests ("set up wow-copilot") bring
   up the right skill. The command line's login had expired when this was tried.

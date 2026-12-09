@@ -61,9 +61,10 @@ test('the marketplace file at the top of the repository offers the plugin in its
   assert.equal(market.plugins[0].mcpServers, undefined);
 });
 
-test('the plugin folder is what Anthropic\'s plugin directory accepts', () => {
-  // From the directory's pre-submission checklist, as read on 2026-12-09. The portal checks more
-  // than this; these are the rules a careless change here could break.
+test('the plugin folder holds only what it should, says what it does, and starts nothing from outside itself', () => {
+  // The plugin is delivered from GitHub, where nobody checks it but us. These rules are taken
+  // from the checklist of Anthropic's plugin directory (as read on 2026-12-09), because they
+  // are good ones whether or not the plugin is ever listed there.
   const plugin = json('.claude-plugin', 'plugin.json');
   assert.match(plugin.name, /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/);
   for (const key of ['description', 'version', 'license']) assert.ok(typeof plugin[key] === 'string' && plugin[key] !== '', key);
@@ -77,7 +78,7 @@ test('the plugin folder is what Anthropic\'s plugin directory accepts', () => {
   }
   assert.equal(fs.readFileSync(inPlugin(plugin.icon.replace('./', '${CLAUDE_PLUGIN_ROOT}/'))).subarray(1, 4).toString(), 'PNG');
 
-  // A README of its own, a license, and the disclosure the directory asks for.
+  // A README of its own, a license, and a plain list of everything the plugin does.
   const readme = read('README.md');
   const prose = readme.replace(/```[\s\S]*?```/g, '').split(/\s+/).filter(Boolean);
   assert.ok(prose.length >= 40, 'at least 40 words outside code blocks');
@@ -91,14 +92,14 @@ test('the plugin folder is what Anthropic\'s plugin directory accepts', () => {
     assert.ok(/^https:\/\//.test(target) || fs.existsSync(path.join(PLUGIN, target)), `README links to ${target}`);
   }
 
-  // The files: few, small, of kinds the directory takes, with names every system can hold.
+  // The files: few, small, readable, with names every system can hold.
   const files = pluginFiles();
   assert.ok(files.length > 40 && files.length <= 512);
   const seen = new Set();
   for (const file of files) {
     const size = fs.statSync(path.join(PLUGIN, file)).size;
     assert.ok(size < 256 * 1024, `${file} is ${size} bytes`);
-    assert.match(file, /\.(md|json|mjs|lua|toc|png)$|(^|\/)(LICENSE|_gitignore|_gitattributes|_luacheckrc)$/, `${file}: a kind of file the directory accepts`);
+    assert.match(file, /\.(md|json|mjs|lua|toc|png)$|(^|\/)(LICENSE|_gitignore|_gitattributes|_luacheckrc)$/, `${file}: text or a picture, nothing compiled or packed`);
     assert.ok(!/(^|\/)(\.DS_Store|Thumbs\.db|desktop\.ini|__MACOSX)(\/|$)/.test(file), file);
     assert.ok(!/[:<>|"?*]|[. ](\/|$)/.test(file), `${file}: a name Windows can hold`);
     for (const part of file.split('/').slice(0, -1)) assert.match(part, /^[A-Za-z0-9._-]+$/, `${file}: folder names are plain`);

@@ -15,9 +15,9 @@
   itself on every new game build and can be removed again. Its exit is still open, because
   it needs a person other than the author on another computer (see Phase 5). Phase 6,
   publishing what users build, was abandoned the same day. The code written for it is kept
-  and is untried on GitHub (see Phase 6). On 2026-12-09 the plugin was given a folder of its
-  own and what a listing in Anthropic's plugin directory needs; submitting it is the
-  owner's step, with three questions to settle first (see Delivery).
+  and is untried on GitHub (see Phase 6). On 2026-12-09 delivery was settled: the
+  plugin is installed straight from this GitHub repository with one line, from a folder of
+  its own (see Delivery).
 
 Names: the repo and Claude Code plugin are `wow-copilot`; the in-game bridge addon is
 `WowCopilot`, with helper slots `WowCopilot_Slot_NNNN`.
@@ -665,44 +665,48 @@ workspace. It was tested on one computer only. The workflow has never run on Git
 addon has been installed from a release. Anyone who takes this up again should treat it as
 untried.
 
-### Delivery: a plugin for Anthropic's directory (prepared 2026-12-09)
+### Delivery: from the GitHub repository (decided 2026-12-09)
 
-Asked how the tool should reach people, the answer was the channel it already had. A system
-package (winget, Homebrew) cannot finish the job, because only Claude Code's own plugin
-install wires up skills, hooks and the helper together. So the plugin was shaped for a
-listing in Anthropic's plugin directory, which is where people look for one.
+The plugin is delivered from its own GitHub repository, which Claude Code can install from
+directly. Nobody clones anything: one line fetches it, and the same works from the `/plugin`
+menu with no terminal.
+
+```
+claude plugin install wow-copilot --marketplace weslo/wow-copilot
+```
+
+Two other routes were looked at and set aside.
+
+- **A system package (winget, Homebrew).** It cannot finish the job: only Claude Code's own
+  plugin install wires up skills, hooks and the helper together, so a package would add a
+  step and a second way of updating.
+- **Anthropic's plugin directory.** It gives the widest reach, and it asks for the most. A
+  name that could be mistaken for a well-known brand is held for a human reviewer, and this
+  one holds two. Its policy asks a publisher to own or control what their software connects
+  to, and this tool works on another company's game. Its terms have the publisher warrant
+  every right needed to offer the software and hold Anthropic harmless for claims that arise
+  from it, which is a lot for one person's hobby project. None of that applies to a
+  repository on GitHub. The directory stays open for later, if there is ever enough interest
+  to be worth those commitments.
+
+What was done for delivery serves the GitHub route as it would have served a listing:
 
 - **A folder of its own.** The plugin moved from the top of the repository to
-  `plugins/wow-copilot/`. An install now brings 59 files and about 590 KB, and no tests or
-  design notes. Tests hold the folder to the directory's pre-submission checklist.
-- **What a listing shows.** A README written for players, which the directory uses as the
-  description: three ways to install (one line in a terminal, the `/plugin` menu, a link for
-  VS Code), a list of everything the plugin runs, writes, reads and fetches, and example
-  requests. Beside it a page on privacy, a changelog and an icon.
+  `plugins/wow-copilot/`. An install brings 59 files and about 590 KB, and no tests or design
+  notes.
+- **A README for players** in that folder: three ways to install, how to turn on updates, a
+  list of everything the plugin runs, writes, reads and fetches, example requests, and what
+  to do when something does not work. Beside it a page on privacy and a changelog.
 - **The prerequisites.** Node.js cannot be bundled or declared, and git is needed to fetch
-  the plugin. The setup skill, which loads without Node.js, now checks for both first and
-  tells the player how to get them.
+  the plugin. The setup skill, which loads without Node.js, checks for both first and tells
+  the player how to get them.
 - **Updates.** A plugin's author cannot make it update by itself. The README tells each
-  player to turn auto-update on once for the marketplace.
+  player to turn auto-update on once.
 
-**The owner's to do, and to decide first.** Submitting is done by the owner at the
-directory's developer portal, from a paid Claude plan. Three things in the directory's rules
-bear on this project and are not settled:
-
-- **The name.** A name that could be mistaken for a well-known brand that is not the
-  publisher's is held for a human reviewer. This one holds two: the game's short name, and
-  the name of other companies' assistants. A published name should not be changed later, so
-  this is the time to decide (see section 8).
-- **What it connects to.** The directory's policy asks a publisher to own or control what
-  their software connects to and what it fetches. This tool works on another company's game
-  and, on request, fetches a copy of that company's interface source from a mirror that is a
-  third party's. The policy says nothing about games or addons, so how a reviewer reads it is
-  not known.
-- **The terms.** Submitting means warranting that the publisher has every right needed to
-  offer the software, and agreeing to hold Anthropic harmless for claims that arise from it.
-  That is a commitment for the owner to read and weigh, not a formality.
-
-Also not known: a reviewer cannot try the plugin without the game installed.
+**What delivery from GitHub does not solve** is being found: nobody browses GitHub for a
+game tool. That is a matter of showing it where players are, and is the owner's to do. If
+the prerequisites prove to put people off, a small install script in the repository is the
+next step.
 
 ### Later
 
@@ -735,7 +739,7 @@ Also not known: a reviewer cannot try the plugin without the game installed.
 
 | Decision | Status |
 |---|---|
-| Name | **Decided: `wow-copilot`.** "Copilot" is also the name of Microsoft's and GitHub's AI assistants, so a public release may confuse people about which assistant this works with; cheap to revisit before the first public release. **Open again since 2026-12-09:** Anthropic's plugin directory holds for review any name that could be mistaken for a well-known brand, and this name contains two. A listed name should not be changed afterwards, so the choice comes before a submission. |
+| Name | **Decided: `wow-copilot`.** "Copilot" is also the name of Microsoft's and GitHub's AI assistants, so a public release may confuse people about which assistant this works with; cheap to revisit before the first public release. Looked at again on 2026-12-09: Anthropic's plugin directory would hold this name for review, because it contains two brands. With delivery from GitHub nothing requires a change, so the name stays unless the owner prefers another. |
 | License | **Decided: MIT.** The generated workspace template places no conditions on what users build. |
 | Runtime for the outside half | **Decided: Node.** Bundled to one readable JS file with no native modules. |
 | Synthetic input | **Decided: never.** The tool sends no key presses or clicks to the game, including for reload. It puts accounts at risk to save a click. |
@@ -743,6 +747,7 @@ Also not known: a reviewer cannot try the plugin without the game installed.
 | Go-ahead for Phase 0 | **Given 2026-12-06,** and run the same day. |
 | Lanes for Phases 1 and 2 | **Decided 2026-12-06 from the probe's results:** slot ring in, log file out, screenshots on request, saved variables across reloads, reload by one click. Table in [docs/CAPABILITIES-forever-71309.md](docs/CAPABILITIES-forever-71309.md#decision-the-lanes-for-phases-1-and-2). |
 | Where settings live | **Decided in Phase 5: the helper's own folder, not the plugin's `userConfig` or data directory.** The settings are per game folder and per workspace and are chosen in conversation during setup. A form at install time would be a second place for the same answers, and an install from a shell never shows it. The folder sits outside the plugin's so that the installed plugin, a plugin loaded from a clone and the command line share one lock on the slot ring. The cost: uninstalling the plugin does not remove it, so `wow_uninstall` and the README do. Cheap to revisit. |
+| Delivery | **Decided 2026-12-09: from the GitHub repository**, with Claude Code's own plugin install. A system package cannot finish the install, and Anthropic's plugin directory asks for commitments (a name review, a rule on what the software connects to, a warranty and an indemnity) that are out of proportion for now. The Delivery section in section 6 has the reasoning. |
 | Other game clients | **Decided in Phase 5: Forever only.** Retail and Classic folders are recognised, named and refused. Settings are kept per game folder, so another client is a table entry and a self-test run away, but none has been measured. |
 
 ---

@@ -110,8 +110,8 @@ bridge has a number of its own, which changes only when the bridge does, so a re
 touches the helper alone does not send anyone through setup and a reload.
 
 Everything the plugin runs has to be inside its folder: an install copies that folder and
-nothing else. The tests in `tests/server/package.test.mjs` hold the folder to what Anthropic's
-plugin directory accepts.
+nothing else. The tests in `tests/server/package.test.mjs` keep the folder small, readable
+and free of anything that starts from outside it.
 
 ## License
 

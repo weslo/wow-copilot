@@ -577,8 +577,8 @@ test('5. the log budget is set at setup, and a bridge that has used it up is rep
 
 test('6. the documents that say what this is exist and are linked', () => {
   const read = (...parts) => fs.readFileSync(path.join(ROOT, ...parts), 'utf8');
-  // Two READMEs: the repository's, and the plugin's own, which is what someone who installs
-  // it and the directory's listing show. Both lead to the threat model and the policy page.
+  // Two READMEs: the repository's, and the plugin's own, which is the one someone who
+  // installs it has. Both lead to the threat model and the policy page.
   const readme = read('README.md');
   assert.match(readme, /\(SECURITY\.md\)/);
   assert.match(readme, /\(docs\/POLICY\.md\)/);

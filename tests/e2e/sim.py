@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 import threading
 import time
 
@@ -786,6 +787,49 @@ def main():
         expect("and the two are in step again", out, "Game: connected")
         check("no advice is left over", "wow_setup" not in out and "9.9.9" not in out)
         expect("commands run again", tool("eval", code="return 6 * 7"), "1: 42")
+
+        # --- A release: cut from what is saved, and it loads where there is no bridge -----
+        no_lint = {"WOW_COPILOT_NO_LUACHECK": "1"}  # the same with and without luacheck installed
+        write_module("Clock.lua", CLOCK.replace("ClockVersion = 1", "ClockVersion = 7"))
+        out = tool("release", extra_env=no_lint)
+        expect("unsaved work holds a release back", out, "is not ready for a release", "not saved in a checkpoint")
+        out = tool("release", action="prepare", version="1.2.3", extra_env=no_lint)
+        expect("and nothing is prepared", out, "Nothing was changed, because the addon is not ready for a release")
+        expect("a checkpoint first", tool("checkpoint", message="Clock, version seven"), "Saved checkpoint")
+        out = tool("release", extra_env=no_lint)
+        expect("now it is ready", out, "is ready for a release", "Nothing here goes online")
+        out = tool("release", action="prepare", version="1.2.3", extra_env=no_lint)
+        expect("prepare", out, "Release 1.2.3", "now says version 1.2.3", "tagged v1.2.3", "Nothing has been pushed")
+        out = tool("release", action="build", extra_env=no_lint)
+        expect("build", out, "Built from the tag v1.2.3", ADDON + "-v1.2.3.zip", "release.json")
+        with open(os.path.join(workspace, "dist", "release.json"), "r", encoding="utf-8") as handle:
+            manifest = json.load(handle)
+        check("release.json names the zip for the Forever client: %r" % manifest, manifest == {"releases": [{
+            "name": ADDON, "version": "v1.2.3", "filename": ADDON + "-v1.2.3.zip", "nolib": False,
+            "metadata": [{"flavor": "forever", "interface": 16001}]}]})
+
+        # Another player's game: the zip unpacked into an AddOns folder that has no wow-copilot in it.
+        other = os.path.join(work, "another-player", "_forever_")
+        os.makedirs(os.path.join(other, "Interface", "AddOns"))
+        with zipfile.ZipFile(os.path.join(workspace, "dist", ADDON + "-v1.2.3.zip")) as archive:
+            names = [name for name in archive.namelist() if not name.endswith("/")]
+            archive.extractall(os.path.join(other, "Interface", "AddOns"))
+        check("the zip holds the addon's folder and nothing else: %r" % names,
+              all(name.startswith(ADDON + "/") for name in names) and ADDON + "/" + ADDON + ".toc" in names)
+        check("nothing of the workspace beside the addon is in it",
+              not any(part in name for name in names for part in ("wow-copilot.json", "CLAUDE.md", ".github", "dist/")))
+        alone = Game(other)
+        alone.lose_saved = False
+        alone.launch()
+        session = Session(alone, True)
+        check("that game has no bridge", session.lua.globals().WowCopilot is None and alone.known_addons == {ADDON})
+        runtime = session.mock.namespaces[ADDON].Runtime
+        check("the addon loads there and its clock runs", bool(runtime.modules["Clock"].enabled)
+              and session.lua.globals().TestUI_ClockVersion == 7)
+        check("at the released version", alone.meta(ADDON, "Version") == "1.2.3")
+        strays = [error for error in session.mock.errors.values() if "Broken.lua" not in error]
+        check("with no error but the one its broken module always raises: %r" % strays[:3], not strays)
+        session.end()
     finally:
         runner.stop.set()
         runner.thread.join(timeout=10)

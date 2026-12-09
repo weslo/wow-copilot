@@ -137,6 +137,17 @@ brings the version numbers up to date, and you reload once. The first contact wi
 build also runs a short self-test of what that build still allows addons to do, and tells you
 if something the tool depends on is gone.
 
+## Publishing your addon
+
+Your addon is an ordinary addon in a git repository of your own, so you can share it like
+any other: push the repository wherever you like, or hand someone the addon's folder.
+
+There is also a `wow_release` tool and a `publish` skill that prepare a versioned release
+for GitHub, with a zip and a `release.json` that addon managers read. **That part is
+untried.** It was built and tested on one computer, its workflow has never run on GitHub,
+and it is not being worked on. If you use it, look at what it produces before you rely on
+it. wow-copilot itself puts nothing online: any push is yours.
+
 ## Uninstalling
 
 Ask Claude to "uninstall wow-copilot" **before** you remove the plugin. It lists what it would
@@ -209,6 +220,7 @@ Your addon lives in your own repository, not in this one.
 | `wow_setup`, `wow_link` | Install or update the bridge and create a workspace (with `plan: true`, only say what would happen); link a workspace into the game |
 | `wow_doctor` | Check the installation; with `selftest: true`, check what this game build still allows |
 | `wow_uninstall` | Say what an uninstall would remove; with `confirm: true`, remove it |
+| `wow_release` | Untried: check that your addon is ready to publish, prepare a versioned release, and build its zip locally. It never goes online |
 
 The same tools run from a terminal, which is handy when developing wow-copilot itself. Run
 them from a workspace folder:
@@ -231,7 +243,7 @@ claude --plugin-dir /path/to/wow-copilot
 |---|---|
 | `addon/WowCopilot/` | The bridge addon |
 | `server/` | The helper: `mcp.mjs` (MCP server), `cli.mjs`, and `lib/` |
-| `skills/` | What Claude is told: `build`, `knowledge`, `setup`, `update`, `uninstall`, `doctor`, `link` |
+| `skills/` | What Claude is told: `build`, `knowledge`, `setup`, `update`, `publish`, `uninstall`, `doctor`, `link` |
 | `hooks/` | Runs luacheck on a Lua file right after Claude edits it; says at the start of a session what is out of date |
 | `templates/workspace/` | The scaffold for a user's workspace, including the module runtime |
 | `probe/` | The Phase 0 capability probe |
@@ -256,9 +268,10 @@ measured, so a pass means the two halves agree with each other and with those me
 The tests never look for a real game. [CI](.github/workflows/ci.yml) runs all of it on
 Windows and Linux.
 
-A release is a change of the version number, which is the same in
-`.claude-plugin/plugin.json`, `server/lib/tools.mjs` and the bridge. Claude Code offers an
-update only when that number changes. The [plan](FEASIBILITY-AND-BUILDOUT-PLAN.md) has the
+A release is a change of the version number in `.claude-plugin/plugin.json` and
+`server/lib/tools.mjs`, which are the same. Claude Code offers an update only when that
+number changes. The bridge has a number of its own, which changes only when the bridge does,
+so a release that touches the helper alone does not send anyone through setup and a reload. The [plan](FEASIBILITY-AND-BUILDOUT-PLAN.md) has the
 history and what comes next.
 
 ## License

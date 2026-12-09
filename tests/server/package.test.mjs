@@ -15,13 +15,18 @@ const json = (...parts) => JSON.parse(read(...parts));
 /** A path given as ${CLAUDE_PLUGIN_ROOT}/..., resolved in this repository. */
 const inPlugin = (text) => path.join(ROOT, text.replace('${CLAUDE_PLUGIN_ROOT}/', ''));
 
-test('one version number: plugin, helper and bridge', () => {
+test('the plugin and the helper share a version; the bridge has its own', () => {
   const plugin = json('.claude-plugin', 'plugin.json');
   assert.match(plugin.version, /^\d+\.\d+\.\d+$/);
   // Claude Code offers an update only when this number changes, so it is bumped on purpose.
   assert.equal(HELPER_VERSION, plugin.version, 'server/lib/tools.mjs');
-  assert.equal(shippedBridgeVersion(BRIDGE_SOURCE), plugin.version, 'addon/WowCopilot/Core.lua');
-  assert.equal(/^## Version: (.+)$/m.exec(read('addon', 'WowCopilot', 'WowCopilot.toc'))[1], plugin.version, 'the bridge TOC');
+  // The bridge's number changes only when the bridge does: a release that touches the helper
+  // alone must not send every player through setup and a reload for nothing.
+  const bridge = shippedBridgeVersion(BRIDGE_SOURCE);
+  assert.match(bridge, /^\d+\.\d+\.\d+$/);
+  assert.equal(/^## Version: (.+)$/m.exec(read('addon', 'WowCopilot', 'WowCopilot.toc'))[1], bridge, 'the bridge TOC and Core.lua agree');
+  const number = (version) => version.split('.').reduce((sum, part) => sum * 1000 + Number(part), 0);
+  assert.ok(number(bridge) <= number(plugin.version), 'and it is never ahead of the plugin that ships it');
 });
 
 test('the marketplace file offers the plugin at the root of this repository', () => {
@@ -61,7 +66,7 @@ test('what the manifests start exists, and is started without a shell', () => {
 test('every skill has a name and a description, and names only tools that exist', () => {
   const tools = new Set(TOOLS.map((tool) => tool.name));
   const dirs = fs.readdirSync(path.join(ROOT, 'skills'));
-  assert.deepEqual(dirs.sort(), ['build', 'doctor', 'knowledge', 'link', 'setup', 'uninstall', 'update']);
+  assert.deepEqual(dirs.sort(), ['build', 'doctor', 'knowledge', 'link', 'publish', 'setup', 'uninstall', 'update']);
   const mentioned = new Set();
   for (const dir of dirs) {
     const text = read('skills', dir, 'SKILL.md');

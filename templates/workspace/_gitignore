@@ -1,3 +1,6 @@
+# Releases built locally by wow-copilot, for a look before publishing
+dist/
+
 # Editor and system files
 .DS_Store
 Thumbs.db

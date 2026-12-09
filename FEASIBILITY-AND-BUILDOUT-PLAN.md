@@ -13,7 +13,9 @@
   is built, also on 2026-12-07: the plugin installs from GitHub into a clean Claude Code
   configuration, finds the game, plans before it writes, updates with one reload, checks
   itself on every new game build and can be removed again. Its exit is still open, because
-  it needs a person other than the author on another computer (see Phase 5).
+  it needs a person other than the author on another computer (see Phase 5). Phase 6,
+  publishing what users build, was abandoned the same day. The code written for it is kept
+  and is untried on GitHub (see Phase 6).
 
 Names: the repo and Claude Code plugin are `wow-copilot`; the in-game bridge addon is
 `WowCopilot`, with helper slots `WowCopilot_Slot_NNNN`.
@@ -271,7 +273,7 @@ One repo serves as both plugin and marketplace, so installation is two commands
 ```
 .claude-plugin/plugin.json, marketplace.json
 skills/         live-build loop, game knowledge, safety rules
-commands/       setup, doctor, publish
+commands/       setup, doctor
 hooks/          lint Lua after edits, record "apply pending"
 .claude-plugin/plugin.json also names the bundled server (not a root .mcp.json: Claude Code
                 would read that as a project setting when the repo itself is opened)
@@ -319,18 +321,16 @@ Created by the setup command at a path the user chooses, with `git init`:
   modules/              one file per thing the user asked for
 CLAUDE.md               generated conventions for this workspace
 .luacheckrc, .gitignore, README.md
-.pkgmeta, .github/workflows/   added when the user decides to publish
 ```
 
 Rules that keep the split clean:
 
 - **The user's addon never depends on the bridge.** It loads and works with the bridge
-  removed, so it can be published as a normal addon. The bridge finds it through an optional
-  registration hook.
+  removed: it is a normal addon. The bridge finds it through an optional registration hook.
 - **Every request becomes a module** that can be enabled, disabled and hot-swapped. The
   runtime tracks each module's frames, events and timers so a swap can tear the old version down.
 - **Git is the undo button.** The tool commits a checkpoint when a change is accepted, so
-  "undo that" is a revert plus an apply. Publishing to GitHub is an explicit command.
+  "undo that" is a revert plus an apply.
 
 ---
 
@@ -650,11 +650,18 @@ client on 2026-12-07.
   load the bridge, and the helper talks to whichever said hello last. A reload button asked
   of a bridge of another protocol version cannot be confirmed, and a second request can miss.
 
-### Phase 6: publishing what users build (1 to 2 sessions)
+### Phase 6: publishing what users build (abandoned 2026-12-07)
 
-- Packager workflow, release metadata addon managers understand, a check that the addon loads
-  without the bridge, GitHub repo creation.
-- **Exit:** a workspace addon installs through an addon manager from its GitHub release.
+The plan was a way to publish a workspace addon, so that it could be installed through an
+addon manager from a GitHub release. It was dropped before that was tried: few players who
+build their own interface will ever publish it, and proving the feature meant creating a
+public repository only for the test.
+
+What had been written by then is kept, because it costs nothing to leave in: the
+`wow_release` tool, the `publish` skill, and the release workflow the tool writes into a
+workspace. It was tested on one computer only. The workflow has never run on GitHub, and no
+addon has been installed from a release. Anyone who takes this up again should treat it as
+untried.
 
 ### Later
 

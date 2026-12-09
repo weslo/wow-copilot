@@ -15,7 +15,9 @@
   itself on every new game build and can be removed again. Its exit is still open, because
   it needs a person other than the author on another computer (see Phase 5). Phase 6,
   publishing what users build, was abandoned the same day. The code written for it is kept
-  and is untried on GitHub (see Phase 6).
+  and is untried on GitHub (see Phase 6). On 2026-12-09 the plugin was given a folder of its
+  own and what a listing in Anthropic's plugin directory needs; submitting it is the
+  owner's step, with three questions to settle first (see Delivery).
 
 Names: the repo and Claude Code plugin are `wow-copilot`; the in-game bridge addon is
 `WowCopilot`, with helper slots `WowCopilot_Slot_NNNN`.
@@ -663,6 +665,45 @@ workspace. It was tested on one computer only. The workflow has never run on Git
 addon has been installed from a release. Anyone who takes this up again should treat it as
 untried.
 
+### Delivery: a plugin for Anthropic's directory (prepared 2026-12-09)
+
+Asked how the tool should reach people, the answer was the channel it already had. A system
+package (winget, Homebrew) cannot finish the job, because only Claude Code's own plugin
+install wires up skills, hooks and the helper together. So the plugin was shaped for a
+listing in Anthropic's plugin directory, which is where people look for one.
+
+- **A folder of its own.** The plugin moved from the top of the repository to
+  `plugins/wow-copilot/`. An install now brings 59 files and about 590 KB, and no tests or
+  design notes. Tests hold the folder to the directory's pre-submission checklist.
+- **What a listing shows.** A README written for players, which the directory uses as the
+  description: three ways to install (one line in a terminal, the `/plugin` menu, a link for
+  VS Code), a list of everything the plugin runs, writes, reads and fetches, and example
+  requests. Beside it a page on privacy, a changelog and an icon.
+- **The prerequisites.** Node.js cannot be bundled or declared, and git is needed to fetch
+  the plugin. The setup skill, which loads without Node.js, now checks for both first and
+  tells the player how to get them.
+- **Updates.** A plugin's author cannot make it update by itself. The README tells each
+  player to turn auto-update on once for the marketplace.
+
+**The owner's to do, and to decide first.** Submitting is done by the owner at the
+directory's developer portal, from a paid Claude plan. Three things in the directory's rules
+bear on this project and are not settled:
+
+- **The name.** A name that could be mistaken for a well-known brand that is not the
+  publisher's is held for a human reviewer. This one holds two: the game's short name, and
+  the name of other companies' assistants. A published name should not be changed later, so
+  this is the time to decide (see section 8).
+- **What it connects to.** The directory's policy asks a publisher to own or control what
+  their software connects to and what it fetches. This tool works on another company's game
+  and, on request, fetches a copy of that company's interface source from a mirror that is a
+  third party's. The policy says nothing about games or addons, so how a reviewer reads it is
+  not known.
+- **The terms.** Submitting means warranting that the publisher has every right needed to
+  offer the software, and agreeing to hold Anthropic harmless for claims that arise from it.
+  That is a commitment for the owner to read and weigh, not a formality.
+
+Also not known: a reviewer cannot try the plugin without the game installed.
+
 ### Later
 
 - Retail and Classic clients, macOS.
@@ -694,7 +735,7 @@ untried.
 
 | Decision | Status |
 |---|---|
-| Name | **Decided: `wow-copilot`.** "Copilot" is also the name of Microsoft's and GitHub's AI assistants, so a public release may confuse people about which assistant this works with; cheap to revisit before the first public release. |
+| Name | **Decided: `wow-copilot`.** "Copilot" is also the name of Microsoft's and GitHub's AI assistants, so a public release may confuse people about which assistant this works with; cheap to revisit before the first public release. **Open again since 2026-12-09:** Anthropic's plugin directory holds for review any name that could be mistaken for a well-known brand, and this name contains two. A listed name should not be changed afterwards, so the choice comes before a submission. |
 | License | **Decided: MIT.** The generated workspace template places no conditions on what users build. |
 | Runtime for the outside half | **Decided: Node.** Bundled to one readable JS file with no native modules. |
 | Synthetic input | **Decided: never.** The tool sends no key presses or clicks to the game, including for reload. It puts accounts at risk to save a click. |

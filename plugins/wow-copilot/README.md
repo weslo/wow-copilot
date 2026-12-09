@@ -91,6 +91,20 @@ To check the installation at any time, ask "is wow-copilot working?".
 
 ## Using it
 
+Things to ask, once it is set up and you are in your workspace folder:
+
+> Put a clock under my minimap. Clicking it should switch between my time and realm time.
+
+> I get a Lua error when I open my bags. Find it and fix it.
+
+> Show a small window that lists my alts' professions, using what my other addons have saved.
+
+> Take a screenshot of the clock and tell me whether it overlaps anything.
+
+> Undo that.
+
+How it goes:
+
 - Ask for one thing at a time, and say where you want it. Claude applies it and tells you
   what to look at. Say "undo that" to take the last change back.
 - Most changes go in live. When one needs a reload, a **Reload now** button appears in the

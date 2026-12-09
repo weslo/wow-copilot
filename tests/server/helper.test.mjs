@@ -4,18 +4,18 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import * as addons from '../../server/lib/addons.mjs';
-import { interfaceFromVersion, normalizeGameDir, readBuildInfo } from '../../server/lib/game.mjs';
-import { acquireLock } from '../../server/lib/home.mjs';
-import * as im from '../../server/lib/image.mjs';
-import { Link, LinkError, estimatePolls, pollInterval } from '../../server/lib/link.mjs';
-import { checkSideEffects } from '../../server/lib/sidefx.mjs';
-import * as installed from '../../server/lib/installed.mjs';
-import * as source from '../../server/lib/source.mjs';
-import * as sync from '../../server/lib/sync.mjs';
-import { TOOLS } from '../../server/lib/tools.mjs';
-import * as workspace from '../../server/lib/workspace.mjs';
-import { BRIDGE_SOURCE, INSTALL, ROOT, TEMPLATE, fakeGame, frame, hello, temp } from './kit.mjs';
+import * as addons from '../../plugins/wow-copilot/server/lib/addons.mjs';
+import { interfaceFromVersion, normalizeGameDir, readBuildInfo } from '../../plugins/wow-copilot/server/lib/game.mjs';
+import { acquireLock } from '../../plugins/wow-copilot/server/lib/home.mjs';
+import * as im from '../../plugins/wow-copilot/server/lib/image.mjs';
+import { Link, LinkError, estimatePolls, pollInterval } from '../../plugins/wow-copilot/server/lib/link.mjs';
+import { checkSideEffects } from '../../plugins/wow-copilot/server/lib/sidefx.mjs';
+import * as installed from '../../plugins/wow-copilot/server/lib/installed.mjs';
+import * as source from '../../plugins/wow-copilot/server/lib/source.mjs';
+import * as sync from '../../plugins/wow-copilot/server/lib/sync.mjs';
+import { TOOLS } from '../../plugins/wow-copilot/server/lib/tools.mjs';
+import * as workspace from '../../plugins/wow-copilot/server/lib/workspace.mjs';
+import { BRIDGE_SOURCE, INSTALL, PLUGIN, ROOT, TEMPLATE, fakeGame, frame, hello, temp } from './kit.mjs';
 
 test('the game version gives the interface number', () => {
   assert.equal(interfaceFromVersion('1.60.1.71309'), 16001);
@@ -215,7 +215,7 @@ test('an untouched runtime is brought up to date and a changed one is left alone
   const root = path.join(temp('wcp-ws-'), 'ui');
   workspace.scaffold(TEMPLATE, root, { addon: 'My-UI', title: 'My UI', interfaceVersion: 16001, slash: 'mine' });
   let found = workspace.findWorkspace(root);
-  const history = path.join(ROOT, 'templates', 'runtime-history');
+  const history = path.join(PLUGIN, 'templates', 'runtime-history');
   assert.equal(workspace.upgradeRuntime(TEMPLATE, history, found, 16001).status, 'current');
 
   // A workspace made by version 1: the old runtime, and no notes about it in wow-copilot.json.
@@ -242,7 +242,7 @@ const hasLuacheck = spawnSync('luacheck --version', { shell: true }).status === 
 test('the lint hook speaks up only about Lua errors in a workspace', { skip: !hasLuacheck }, () => {
   const root = path.join(temp('wcp-ws-'), 'ui');
   workspace.scaffold(TEMPLATE, root, { addon: 'UI', interfaceVersion: 16001 });
-  const hook = (file) => spawnSync(process.execPath, [path.join(ROOT, 'hooks', 'lint.mjs')], {
+  const hook = (file) => spawnSync(process.execPath, [path.join(PLUGIN, 'hooks', 'lint.mjs')], {
     input: JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Edit', tool_input: { file_path: file } }), encoding: 'utf8',
   });
   const good = path.join(root, 'UI', 'modules', 'Good.lua');
@@ -318,7 +318,7 @@ test('with no word from the game the helper knocks on every slot, then gives up'
 
 test('the MCP server answers the handshake and runs a tool', async () => {
   const home = temp('wcp-home-');
-  const server = spawn(process.execPath, [path.join(ROOT, 'server', 'mcp.mjs')], {
+  const server = spawn(process.execPath, [path.join(PLUGIN, 'server', 'mcp.mjs')], {
     env: { ...process.env, WOW_COPILOT_HOME: home, CLAUDE_PROJECT_DIR: home }, stdio: ['pipe', 'pipe', 'inherit'],
   });
   const replies = new Map();

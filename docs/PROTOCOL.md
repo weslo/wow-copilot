@@ -1,7 +1,7 @@
 # How the helper and the bridge talk
 
-Version 1. The **helper** is the Node program outside the game (`server/`). The **bridge** is
-the addon inside it (`addon/WowCopilot`). They share no connection: everything goes through
+Version 1. The **helper** is the Node program outside the game (`plugins/wow-copilot/server/`). The **bridge** is
+the addon inside it (`plugins/wow-copilot/addon/WowCopilot`). They share no connection: everything goes through
 ordinary files. The reasons for each choice are the measurements in
 [CAPABILITIES-forever-71309.md](CAPABILITIES-forever-71309.md).
 
@@ -146,7 +146,7 @@ larger than 256 KB is not sent: a `reply` is replaced by a short one with `ok = 
 
 ### What an eval may not reach
 
-The helper checks the text of an `eval` before sending it (`server/lib/sidefx.mjs`) and sends
+The helper checks the text of an `eval` before sending it (`plugins/wow-copilot/server/lib/sidefx.mjs`) and sends
 along the names of every function that acts beyond the interface. The bridge runs the code in
 an environment that refuses to hand those names out, also through `_G` or a name put together
 at run time, so `_G["Send" .. "ChatMessage"]` fails the same way `SendChatMessage` would have

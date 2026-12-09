@@ -26,7 +26,7 @@ import time
 from lupa import lua51
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-CLI = os.path.join(ROOT, "server", "cli.mjs")
+CLI = os.path.join(ROOT, "plugins", "wow-copilot", "server", "cli.mjs")
 MOCK = os.path.join(ROOT, "tests", "e2e", "wow_mock.lua")
 SCALE = 10
 KEEP = "--keep" in sys.argv

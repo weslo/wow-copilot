@@ -7,13 +7,13 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import * as release from '../../server/lib/release.mjs';
-import { Context, callTool } from '../../server/lib/tools.mjs';
-import * as workspaces from '../../server/lib/workspace.mjs';
-import { ROOT, TEMPLATE, temp } from './kit.mjs';
+import * as release from '../../plugins/wow-copilot/server/lib/release.mjs';
+import { Context, callTool } from '../../plugins/wow-copilot/server/lib/tools.mjs';
+import * as workspaces from '../../plugins/wow-copilot/server/lib/workspace.mjs';
+import { PLUGIN, ROOT, TEMPLATE, temp } from './kit.mjs';
 
 const hasGit = spawnSync('git', ['--version']).status === 0;
-const HISTORY = path.join(ROOT, 'templates', 'runtime-history');
+const HISTORY = path.join(PLUGIN, 'templates', 'runtime-history');
 
 // The same on every computer: git as it comes from its installer, with no name and no email
 // set, so that what these tests see in a history does not depend on whose computer runs them.
@@ -227,7 +227,7 @@ test('the script the workflow runs on GitHub builds the same release as the help
 
 test('the release tool says what it found and did, keeps file names and git\'s words apart, and never claims to publish', { skip: !hasGit }, async () => {
   const w = workspaceWith('WowCopilotUI'); // a name the check for bridge names must not trip over
-  const ctx = new Context({ home: temp('wcp-home-'), pluginRoot: ROOT, projectDir: w.root });
+  const ctx = new Context({ home: temp('wcp-home-'), pluginRoot: PLUGIN, projectDir: w.root });
   const first = await callTool(ctx, 'wow_release', {});
   assert.match(first.text, /^"WowCopilotUI" is ready for a release\.\n\nVersion in the TOC: 0\.1\.0\. Interface: 16001\. The addon folder holds 3 file\(s\)/);
   assert.match(first.text, /Release workflow \(\.github\/workflows\/release\.yml\): not written yet; "prepare" writes it\./);

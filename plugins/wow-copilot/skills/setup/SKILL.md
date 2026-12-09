@@ -5,6 +5,30 @@ description: Set up wow-copilot on this computer. Installs the bridge addon into
 
 # Setting up wow-copilot
 
+## First: are the tools there?
+
+The `wow_` tools come from a helper program that needs Node.js. This skill is plain text and
+loads without it, so you may be reading this with no `wow_` tool available. Check before
+anything else:
+
+- **If you have the `wow_` tools**, go on to "The setup" below.
+- **If you do not**, the helper did not start. Find out why with your shell tool, and tell
+  the player in plain words what to do. They may never have used a terminal:
+  1. Run `node --version`. No version printed means Node.js is missing. On Windows the
+     player runs `winget install OpenJS.NodeJS.LTS` (or installs it from nodejs.org), then
+     closes Claude Code completely and starts it again. Offer to run the install for them,
+     and run it only after they say yes.
+  2. If Node.js is there (version 20 or newer), run `git --version`. Claude Code needs git
+     to fetch the plugin, and the player's undo is built on it: `winget install Git.Git`.
+  3. If both are there and the tools are still missing, the helper failed for another
+     reason: `/mcp` in Claude Code shows the server named `wow` and its error. Report what it
+     says; do not guess.
+
+  Do not try to do the tools' work by hand, such as copying files into the game folder
+  yourself. Without the helper there is no setup.
+
+## The setup
+
 Setup writes into the player's game folder, so show them what it will do and get a yes first.
 The tool can tell you exactly: `wow_setup` with `plan: true` writes nothing.
 

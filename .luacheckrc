@@ -2,10 +2,10 @@
 -- 5.2+ syntax such as "//" or "goto". tests/ runs the code in real Lua 5.1.
 std = "lua51"
 max_line_length = 140
--- templates/ holds Lua with {{PLACEHOLDERS}}; tests/ holds stand-ins for the game client.
-exclude_files = { ".venv/", "probe/results/", "node_modules/", "templates/", "tests/", "workspace/" }
+-- The plugin's templates/ holds Lua with {{PLACEHOLDERS}}; tests/ holds stand-ins for the game client.
+exclude_files = { ".venv/", "probe/results/", "node_modules/", "plugins/wow-copilot/templates/", "tests/", "workspace/" }
 
-files["addon/"] = {
+files["plugins/wow-copilot/addon/"] = {
     ignore = { "212/self" },
     globals = {
         "WowCopilot", "WowCopilotDB", "WowCopilotJson", "WowCopilotConfig", "WowCopilotSession",

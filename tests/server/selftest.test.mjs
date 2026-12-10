@@ -3,7 +3,7 @@
 //   node --test "tests/server/*.test.mjs"
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CHECKS, buildOf, recordOf, runSelftest, summarize } from '../../server/lib/selftest.mjs';
+import { CHECKS, buildOf, recordOf, runSelftest, summarize } from '../../plugins/wow-copilot/server/lib/selftest.mjs';
 
 /** A link whose bridge answers the self-test with `reply`. */
 const linkThatSays = (reply) => ({ request: async (command) => (command.kind === 'selftest' ? reply : { ok: false }) });

@@ -30,7 +30,7 @@ import {
   identityArgs, tocInterfaces, tocIsCurrent, unchangedInGit, upgradeRuntime,
 } from './workspace.mjs';
 
-export const HELPER_VERSION = '0.6.0';
+export const HELPER_VERSION = '0.7.0';
 
 // Marks where text from outside begins in a tool's answer: from the game, from other addons,
 // or from files other people wrote. Everything a tool writes before the mark is the helper's

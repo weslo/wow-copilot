@@ -48,7 +48,7 @@ jobs:
       - name: Install luacheck
         run: sudo apt-get update && sudo apt-get install -y lua-check
       - name: Lint the bridge and the probe
-        run: luacheck addon probe/addon
+        run: luacheck plugins/wow-copilot/addon probe/addon
       # With luacheck there, the test of the lint hook runs too (it is skipped without it).
       - uses: actions/setup-node@v4
         with:

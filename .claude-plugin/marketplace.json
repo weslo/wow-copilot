@@ -7,7 +7,7 @@
   "plugins": [
     {
       "name": "wow-copilot",
-      "source": "./",
+      "source": "./plugins/wow-copilot",
       "description": "Build your World of Warcraft: Forever interface by talking to Claude Code."
     }
   ]

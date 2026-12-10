@@ -2,16 +2,18 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import * as addons from '../../server/lib/addons.mjs';
-import { adler32 } from '../../server/lib/wire.mjs';
+import * as addons from '../../plugins/wow-copilot/server/lib/addons.mjs';
+import { adler32 } from '../../plugins/wow-copilot/server/lib/wire.mjs';
 
 // No test may find, let alone write into, a real game on this computer: the helper looks
 // only where a test tells it to. Child processes inherit this.
 process.env.WOW_COPILOT_GAME_BASES = '';
 
 export const ROOT = path.join(import.meta.dirname, '..', '..');
-export const BRIDGE_SOURCE = path.join(ROOT, 'addon', addons.BRIDGE);
-export const TEMPLATE = path.join(ROOT, 'templates', 'workspace');
+// What ships to a user is the plugin folder; the rest of the repository is the workshop.
+export const PLUGIN = path.join(ROOT, 'plugins', 'wow-copilot');
+export const BRIDGE_SOURCE = path.join(PLUGIN, 'addon', addons.BRIDGE);
+export const TEMPLATE = path.join(PLUGIN, 'templates', 'workspace');
 export const INSTALL = { ring: 50, interfaceVersion: 16001, installId: '0123abcd' };
 
 export function temp(prefix) {

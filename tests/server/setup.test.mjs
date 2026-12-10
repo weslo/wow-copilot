@@ -6,14 +6,14 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import * as addons from '../../server/lib/addons.mjs';
-import * as game from '../../server/lib/game.mjs';
-import { acquireLock, gameKey, loadConfig, saveConfig } from '../../server/lib/home.mjs';
-import { Link } from '../../server/lib/link.mjs';
-import { findSavedVariables, savedVariablesByAccount } from '../../server/lib/savedvars.mjs';
-import { Context, callTool, notices } from '../../server/lib/tools.mjs';
-import * as workspace from '../../server/lib/workspace.mjs';
-import { ROOT, fakeGame, temp } from './kit.mjs';
+import * as addons from '../../plugins/wow-copilot/server/lib/addons.mjs';
+import * as game from '../../plugins/wow-copilot/server/lib/game.mjs';
+import { acquireLock, gameKey, loadConfig, saveConfig } from '../../plugins/wow-copilot/server/lib/home.mjs';
+import { Link } from '../../plugins/wow-copilot/server/lib/link.mjs';
+import { findSavedVariables, savedVariablesByAccount } from '../../plugins/wow-copilot/server/lib/savedvars.mjs';
+import { Context, callTool, notices } from '../../plugins/wow-copilot/server/lib/tools.mjs';
+import * as workspace from '../../plugins/wow-copilot/server/lib/workspace.mjs';
+import { PLUGIN, ROOT, fakeGame, temp } from './kit.mjs';
 
 const addonsDir = (gameDir) => path.join(gameDir, 'Interface', 'AddOns');
 
@@ -36,7 +36,7 @@ async function lookingIn(bases, fn) {
 }
 
 function context(home, projectDir, scale) {
-  return new Context({ home, pluginRoot: ROOT, projectDir: projectDir || home, scale });
+  return new Context({ home, pluginRoot: PLUGIN, projectDir: projectDir || home, scale });
 }
 
 const hasGit = spawnSync('git', ['--version']).status === 0;
@@ -166,7 +166,7 @@ test('setup says what it would do, and a setup that cannot finish does not start
   // A workspace inside the game folder, or inside the plugin, is refused.
   const inside = await callTool(ctx, 'wow_setup', { plan: true, game_dir: forever, workspace_dir: path.join(path.dirname(forever), 'ui'), addon_name: 'Other' });
   assert.match(inside.text, /The workspace cannot be inside the game folder/);
-  const inPlugin = await callTool(ctx, 'wow_setup', { plan: true, game_dir: forever, workspace_dir: path.join(ROOT, 'tests', 'no-such-folder'), addon_name: 'Other' });
+  const inPlugin = await callTool(ctx, 'wow_setup', { plan: true, game_dir: forever, workspace_dir: path.join(PLUGIN, 'no-such-folder'), addon_name: 'Other' });
   assert.match(inPlugin.text, /The workspace cannot be inside the plugin folder/);
 
   // With the way clear it runs, and the next plan says there is little left to do.
@@ -279,8 +279,8 @@ test('after a game patch the interface numbers are brought up to date, and a new
   assert.equal((await callTool(ctx, 'wow_setup', { game_dir: forever, workspace_dir: root, addon_name: 'MyUI', ring_size: 50 })).isError, false);
   const ws = workspace.findWorkspace(root);
   const toc = (name) => fs.readFileSync(path.join(addonsDir(forever), name, `${name}.toc`), 'utf8');
-  const hook = (cwd, homeDir = home) => spawnSync(process.execPath, [path.join(ROOT, 'hooks', 'notice.mjs')], {
-    input: JSON.stringify({ hook_event_name: 'SessionStart', cwd }), encoding: 'utf8', env: { ...process.env, WOW_COPILOT_HOME: homeDir, CLAUDE_PLUGIN_ROOT: ROOT },
+  const hook = (cwd, homeDir = home) => spawnSync(process.execPath, [path.join(PLUGIN, 'hooks', 'notice.mjs')], {
+    input: JSON.stringify({ hook_event_name: 'SessionStart', cwd }), encoding: 'utf8', env: { ...process.env, WOW_COPILOT_HOME: homeDir, CLAUDE_PLUGIN_ROOT: PLUGIN },
   });
   assert.deepEqual(notices(ctx, ws), [], 'nothing to say when all is in step');
   assert.deepEqual([hook(root).stdout, hook(root).status], ['', 0]);
@@ -360,7 +360,7 @@ test('an uninstall says what it will remove, removes only that, and leaves the p
   assert.match(plan.text, /Kept: the link AddOns\\MyUI to the workspace .*The addon works without wow-copilot/);
   assert.match(plan.text, /Not removed, because the helper never changes the game's WTF folder: 1 file\(s\) named WowCopilot\.lua/);
   assert.match(plan.text, /Call wow_uninstall again with confirm: true to do it\./);
-  const cli = spawnSync(process.execPath, [path.join(ROOT, 'server', 'cli.mjs'), 'uninstall'], { cwd: root, encoding: 'utf8', env: { ...process.env, WOW_COPILOT_HOME: home } });
+  const cli = spawnSync(process.execPath, [path.join(PLUGIN, 'server', 'cli.mjs'), 'uninstall'], { cwd: root, encoding: 'utf8', env: { ...process.env, WOW_COPILOT_HOME: home } });
   assert.match(cli.stdout, /Nothing has been removed yet\./);
   assert.equal(fs.readdirSync(dir).length, 53);
 
@@ -444,7 +444,7 @@ test('undo works for someone who has only just installed git, and for a workspac
 
     // A repository that never got its first commit, as an earlier version left it.
     const bare = path.join(temp('wcp-ws-'), 'bare');
-    workspace.scaffold(path.join(ROOT, 'templates', 'workspace'), bare, { addon: 'BareUI', interfaceVersion: 16001 });
+    workspace.scaffold(path.join(PLUGIN, 'templates', 'workspace'), bare, { addon: 'BareUI', interfaceVersion: 16001 });
     spawnSync('git', ['init', '-q'], { cwd: bare });
     assert.match((await callTool(context(home, bare), 'wow_doctor', {})).text, /FAIL {2}Checkpoints: the workspace is a git repository without a first commit/);
     assert.match((await callTool(context(home, bare), 'wow_undo', {})).text, /^Nothing to undo: no checkpoint has been saved in this workspace yet\./);
@@ -512,7 +512,7 @@ test('a workspace inside the player\'s own repository is left to that repository
   fs.writeFileSync(path.join(mine, 'README.md'), 'my project\n');
   // A workspace that is part of that repository, tracked there like any other folder.
   const tracked = path.join(mine, 'ui');
-  workspace.scaffold(path.join(ROOT, 'templates', 'workspace'), tracked, { addon: 'InsideUI', interfaceVersion: 16001 });
+  workspace.scaffold(path.join(PLUGIN, 'templates', 'workspace'), tracked, { addon: 'InsideUI', interfaceVersion: 16001 });
   commit('add', '-A');
   commit('commit', '-q', '-m', 'My project, with its interface');
   const ctx = context(home, tracked);
